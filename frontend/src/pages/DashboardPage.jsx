@@ -122,25 +122,71 @@ const getBirthdayMonthDay = (dobStr) => {
   return '';
 };
 
-const isBirthdayToday = (dobStr) => {
-  if (!dobStr) return false;
+const getBirthdayStatus = (dobStr) => {
+  if (!dobStr) return { isToday: false, isUpcoming: false, daysAway: -1, formattedDate: '' };
   try {
-    const parts = dobStr.split('-');
+    const parts = dobStr.split(/[-/]/);
+    let monthIdx, day;
     if (parts.length >= 3) {
-      const monthIdx = parseInt(parts[1], 10) - 1;
-      const day = parseInt(parts[2], 10);
-      const now = new Date();
-      return monthIdx === now.getMonth() && day === now.getDate();
+      if (parts[0].length === 4) {
+        // YYYY-MM-DD
+        monthIdx = parseInt(parts[1], 10) - 1;
+        day = parseInt(parts[2], 10);
+      } else {
+        // DD-MM-YYYY or DD/MM/YYYY
+        day = parseInt(parts[0], 10);
+        monthIdx = parseInt(parts[1], 10) - 1;
+      }
+    } else {
+      const d = new Date(dobStr);
+      if (isNaN(d.getTime())) return { isToday: false, isUpcoming: false, daysAway: -1, formattedDate: '' };
+      monthIdx = d.getMonth();
+      day = d.getDate();
     }
-    const d = new Date(dobStr);
-    if (!isNaN(d.getTime())) {
+
+    let currentYear, currentMonth, currentDay;
+    try {
       const now = new Date();
-      return d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+      const formatter = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kuala_Lumpur',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      });
+      const partsNow = formatter.formatToParts(now);
+      currentYear = parseInt(partsNow.find(p => p.type === 'year')?.value, 10);
+      currentMonth = parseInt(partsNow.find(p => p.type === 'month')?.value, 10) - 1;
+      currentDay = parseInt(partsNow.find(p => p.type === 'day')?.value, 10);
+    } catch (e) {
+      const now = new Date();
+      currentYear = now.getFullYear();
+      currentMonth = now.getMonth();
+      currentDay = now.getDate();
     }
+
+    const todayStart = new Date(currentYear, currentMonth, currentDay);
+
+    let nextBday = new Date(currentYear, monthIdx, day);
+    if (nextBday < todayStart) {
+      nextBday = new Date(currentYear + 1, monthIdx, day);
+    }
+
+    const diffMs = nextBday.getTime() - todayStart.getTime();
+    const daysAway = Math.round(diffMs / (1000 * 60 * 60 * 24));
+    const isToday = daysAway === 0;
+    const isUpcoming = daysAway > 0 && daysAway <= 14;
+
+    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const formattedDate = `${day} ${monthNames[monthIdx]}`;
+
+    return { isToday, isUpcoming, daysAway, formattedDate };
   } catch (e) {
-    return false;
+    return { isToday: false, isUpcoming: false, daysAway: -1, formattedDate: '' };
   }
-  return false;
+};
+
+const isBirthdayToday = (dobStr) => {
+  return getBirthdayStatus(dobStr).isToday;
 };
 
 const isMembershipExpiringWithin7Days = (expiryStr) => {
@@ -1273,6 +1319,70 @@ export default function Dashboard({ session }) {
 
   const briefingBirthdays = useMemo(() => {
     return (clients || []).filter(c => c && c.status !== 'Archived' && isBirthdayToday(c.dob));
+  }, [clients]);
+
+  const birthdayBannerClients = useMemo(() => {
+    // 1. First priority: Anyone whose birthday is TODAY (active first, archived included)
+    const todayBirthdays = (clients || [])
+      .filter(c => c && isBirthdayToday(c.dob))
+      .map(c => {
+        const info = getBirthdayStatus(c.dob);
+        return { ...c, ...info, isToday: true, daysAway: 0 };
+      })
+      .sort((a, b) => (a.status === 'Archived' ? 1 : 0) - (b.status === 'Archived' ? 1 : 0));
+
+    if (todayBirthdays.length > 0) {
+      return {
+        type: 'today',
+        clients: todayBirthdays
+      };
+    }
+
+    // 2. Second priority: Upcoming birthdays within the next 14 days
+    const upcoming = (clients || [])
+      .filter(c => c && c.dob)
+      .map(c => {
+        const info = getBirthdayStatus(c.dob);
+        return { ...c, ...info };
+      })
+      .filter(c => c.daysAway > 0 && c.daysAway <= 14)
+      .sort((a, b) => {
+        if (a.status === 'Archived' && b.status !== 'Archived') return 1;
+        if (a.status !== 'Archived' && b.status === 'Archived') return -1;
+        return a.daysAway - b.daysAway;
+      });
+
+    if (upcoming.length > 0) {
+      return {
+        type: 'upcoming',
+        clients: upcoming.slice(0, 3)
+      };
+    }
+
+    return null;
+  }, [clients]);
+
+  const nextBirthdayClient = useMemo(() => {
+    const clientsWithDob = (clients || [])
+      .filter(c => c && c.dob)
+      .map(c => {
+        const info = getBirthdayStatus(c.dob);
+        return {
+          ...c,
+          ...info,
+          statusText: info.isToday ? 'Today! 🎉' : info.daysAway === 1 ? 'Tomorrow! 🎂' : `In ${info.daysAway} days`
+        };
+      })
+      .filter(c => c.daysAway >= 0)
+      .sort((a, b) => {
+        if (a.isToday && !b.isToday) return -1;
+        if (!a.isToday && b.isToday) return 1;
+        if (a.status === 'Archived' && b.status !== 'Archived') return 1;
+        if (a.status !== 'Archived' && b.status === 'Archived') return -1;
+        return a.daysAway - b.daysAway;
+      });
+
+    return clientsWithDob.length > 0 ? clientsWithDob[0] : null;
   }, [clients]);
 
   const briefingLowPackages = useMemo(() => {
@@ -5289,19 +5399,35 @@ export default function Dashboard({ session }) {
   const lowestPackagePrice = packagesList?.length > 0 ? packagesList[0].price : 0;
   const estimatedRevenue = activeClientsCount * lowestPackagePrice;
 
-  // 1. Live Birthdays (Clients born in the current month, sorted chronologically by day of birth)
-  const liveBirthdays = clients
+  // 1. Live Birthdays (Clients born in the current month, sorted with today's birthday first, then chronologically by day of birth)
+  const liveBirthdays = (clients || [])
     .filter(c => {
-      if (!c.dob) return false;
-      const parts = c.dob.split('-');
-      if (parts.length < 2) return false;
-      const dobMonth = parseInt(parts[1], 10) - 1;
-      return dobMonth === currentMonth;
+      if (!c || !c.dob) return false;
+      const parts = c.dob.split(/[-/]/);
+      let monthIdx = -1;
+      if (parts.length >= 3) {
+        monthIdx = parts[0].length === 4 ? parseInt(parts[1], 10) - 1 : parseInt(parts[1], 10) - 1;
+      } else {
+        const d = new Date(c.dob);
+        if (!isNaN(d.getTime())) monthIdx = d.getMonth();
+      }
+      return monthIdx === currentMonth;
     })
     .sort((a, b) => {
-      const dayA = parseInt(a.dob.split('-')[2], 10) || 0;
-      const dayB = parseInt(b.dob.split('-')[2], 10) || 0;
-      return dayA - dayB;
+      const aIsToday = isBirthdayToday(a.dob);
+      const bIsToday = isBirthdayToday(b.dob);
+      if (aIsToday && !bIsToday) return -1;
+      if (!aIsToday && bIsToday) return 1;
+
+      const getDay = (dob) => {
+        const p = (dob || '').split(/[-/]/);
+        if (p.length >= 3) {
+          return p[0].length === 4 ? parseInt(p[2], 10) || 0 : parseInt(p[0], 10) || 0;
+        }
+        const d = new Date(dob);
+        return isNaN(d.getTime()) ? 0 : d.getDate();
+      };
+      return getDay(a.dob) - getDay(b.dob);
     });
 
   // 2. Upcoming Expiries (Clients expiring in the next 14 days)
@@ -6360,7 +6486,7 @@ export default function Dashboard({ session }) {
       <main className="tablet-main-content flex-1 h-full overflow-y-auto p-4 md:p-6 lg:p-8 pb-36 xl:pb-8 relative">
 
         {/* --- TOP BIRTHDAY CELEBRATION BANNER --- */}
-        {activePage !== 'ClassMode' && briefingBirthdays.length > 0 && dismissedBirthdayBannerDate !== todayDateStr && (
+        {activePage !== 'ClassMode' && birthdayBannerClients && (!dismissedBirthdayBannerDate || dismissedBirthdayBannerDate !== todayDateStr) && (
           <div className="mb-6 rounded-3xl bg-gradient-to-r from-[#0B4550] via-[#0f5663] to-[#0B4550] text-white p-4 sm:p-5 shadow-lg border border-[#E6FF2B]/30 relative overflow-hidden animate-in slide-in-from-top duration-300">
             {/* Festive ambient glow */}
             <div className="absolute -right-8 -top-8 w-32 h-32 bg-[#E6FF2B]/10 rounded-full blur-2xl pointer-events-none"></div>
@@ -6375,16 +6501,23 @@ export default function Dashboard({ session }) {
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-[10px] font-black uppercase tracking-widest bg-[#E6FF2B]/20 text-[#E6FF2B] px-2.5 py-0.5 rounded-full border border-[#E6FF2B]/30">
-                      Birthday Today 🎉
+                      {birthdayBannerClients.type === 'today' ? 'Birthday Today 🎉' : 'Upcoming Birthday ⏳'}
                     </span>
                     <span className="text-xs text-gray-300 font-bold hidden sm:inline">•</span>
-                    <span className="text-xs text-gray-300 font-bold hidden sm:inline">Make their day special!</span>
+                    <span className="text-xs text-gray-300 font-bold hidden sm:inline">
+                      {birthdayBannerClients.type === 'today' ? 'Make their day special!' : 'Coming up soon'}
+                    </span>
                   </div>
                   <div className="flex items-center gap-2 mt-1 flex-wrap">
-                    {briefingBirthdays.map((c, idx) => (
-                      <span key={c.id} className="text-base sm:text-lg font-black text-white flex items-center gap-1">
+                    {birthdayBannerClients.clients.map((c, idx) => (
+                      <span key={c.id} className="text-base sm:text-lg font-black text-white flex items-center gap-1.5 flex-wrap">
                         {c.name}
-                        {idx < briefingBirthdays.length - 1 && <span className="text-gray-400 font-normal">,</span>}
+                        {c.formattedDate && (
+                          <span className="text-xs text-[#E6FF2B] font-bold bg-[#E6FF2B]/10 px-2 py-0.5 rounded-lg border border-[#E6FF2B]/20">
+                            {c.isToday ? 'Today!' : `${c.formattedDate} • ${c.daysAway === 1 ? 'Tomorrow' : `in ${c.daysAway} days`}`}
+                          </span>
+                        )}
+                        {idx < birthdayBannerClients.clients.length - 1 && <span className="text-gray-400 font-normal">,</span>}
                       </span>
                     ))}
                   </div>
@@ -6393,7 +6526,7 @@ export default function Dashboard({ session }) {
 
               {/* Right: Actions */}
               <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
-                {briefingBirthdays.map(c => (
+                {birthdayBannerClients.clients.map(c => (
                   <button
                     key={c.id}
                     type="button"
@@ -6402,7 +6535,7 @@ export default function Dashboard({ session }) {
                     title={`Wish ${c.name} on WhatsApp`}
                   >
                     <MessageSquare size={15} />
-                    <span>Wish {briefingBirthdays.length > 1 ? c.name.split(' ')[0] : 'on WhatsApp'}</span>
+                    <span>Wish {birthdayBannerClients.clients.length > 1 ? c.name.split(' ')[0] : 'on WhatsApp'}</span>
                   </button>
                 ))}
 
@@ -6993,19 +7126,53 @@ export default function Dashboard({ session }) {
 
                 {/* Birthdays */}
                 <div className="lg:col-span-1 bg-white rounded-3xl p-4 md:p-6 shadow-sm border border-gray-100 flex flex-col min-h-[350px]">
-                  <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center justify-between mb-3.5">
                     <h3 className="font-medium text-xl text-[#0B4550]">
                       {["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][currentMonth]} Birthdays
                     </h3>
                     <span className="bg-[#E6FF2B]/30 text-[#0B4550] text-xs font-medium px-2 py-1 rounded-lg">{liveBirthdays.length}</span>
                   </div>
-                  <div className="space-y-3 flex-1 overflow-y-auto max-h-[220px] pr-1">
+
+                  {/* Pinned Actual / Next Birthday Highlight at top of section */}
+                  {nextBirthdayClient && (
+                    <div className="mb-3.5 p-3.5 bg-gradient-to-r from-[#0B4550] via-[#125866] to-[#0B4550] text-white rounded-2xl flex items-center justify-between shadow-sm border border-[#E6FF2B]/25">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center text-sm shadow-sm shrink-0">
+                          {nextBirthdayClient.isToday ? '🎉' : '🎂'}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-black uppercase tracking-wider text-[#E6FF2B] flex items-center gap-1">
+                            <span>{nextBirthdayClient.isToday ? "Today's Birthday!" : "Next Birthday"}</span>
+                            <span>•</span>
+                            <span>{nextBirthdayClient.statusText}</span>
+                          </p>
+                          <p className="text-xs font-black text-white truncate">
+                            {nextBirthdayClient.name} <span className="text-gray-300 font-normal">({nextBirthdayClient.formattedDate})</span>
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSendWhatsAppBirthday(nextBirthdayClient);
+                        }}
+                        className="px-3 py-1.5 bg-[#25D366] hover:bg-[#20bd5a] text-white rounded-xl text-[10px] font-black flex items-center gap-1 shadow-sm active:scale-95 transition-all shrink-0 cursor-pointer ml-2"
+                        title={`Send WhatsApp birthday wish to ${nextBirthdayClient.name}`}
+                      >
+                        <MessageSquare size={12} />
+                        <span>Wish</span>
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="space-y-2 flex-1 overflow-y-auto max-h-[220px] pr-1">
                     {liveBirthdays.length === 0 ? (
                       <p className="text-[#898A8D] font-medium text-sm text-center pt-8">No birthdays this month</p>
                     ) : (
                       liveBirthdays.map(b => {
                         const birthdayFormatted = getBirthdayMonthDay(b.dob);
-                        const isBirthdayToday = birthdayFormatted === todayMonthDay;
+                        const isToday = isBirthdayToday(b.dob);
                         return (
                           <div
                             key={b.id}
@@ -7013,12 +7180,32 @@ export default function Dashboard({ session }) {
                               setSelectedClient(b);
                               handleNavigateToPage('Clients');
                             }}
-                            className="flex flex-col md:flex-row md:justify-between items-start md:items-center gap-4 md:gap-0 text-sm font-medium p-2 hover:bg-[#F9F7F2] rounded-lg transition-colors cursor-pointer"
+                            className={`flex items-center justify-between text-sm font-medium p-2.5 rounded-xl transition-all cursor-pointer ${
+                              isToday ? 'bg-[#E6FF2B]/15 border border-[#E6FF2B]/30' : 'hover:bg-[#F9F7F2]'
+                            }`}
                           >
-                            <span className="text-[#0B4550] flex items-center">
-                              {b.name} {isBirthdayToday && <span className="ml-2 text-base" title="Birthday Today!">🎁</span>}
+                            <span className="text-[#0B4550] flex items-center gap-1.5 truncate">
+                              <span className="truncate">{b.name}</span>
+                              {isToday && (
+                                <span className="text-[10px] font-black uppercase tracking-wider bg-[#0B4550] text-[#E6FF2B] px-1.5 py-0.5 rounded-md shrink-0">
+                                  Today 🎂
+                                </span>
+                              )}
                             </span>
-                            <span className="text-[#898A8D]">{birthdayFormatted}</span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-[#898A8D] text-xs font-semibold">{birthdayFormatted}</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSendWhatsAppBirthday(b);
+                                }}
+                                className="w-7 h-7 rounded-lg bg-green-50 hover:bg-[#25D366] text-[#25D366] hover:text-white flex items-center justify-center transition-all cursor-pointer"
+                                title={`Wish ${b.name} on WhatsApp`}
+                              >
+                                <MessageSquare size={13} />
+                              </button>
+                            </div>
                           </div>
                         );
                       })
