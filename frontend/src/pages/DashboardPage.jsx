@@ -5,11 +5,13 @@ import {
   Settings, LogOut, Search, Bell,
   ChevronLeft, ChevronRight, ChevronDown, TrendingUp, TrendingDown, ArrowUpRight, RotateCw,
   DollarSign, Download, FileText, Plus, ArrowLeft, Copy, Check, Clock, MapPin, CheckSquare, X, Square, ArrowRight, Save, Trash2, Upload, Minus, LayoutGrid, List, Edit3, Lock, Monitor, Unlock, Sparkles, Send, Bot, MessageSquare, Award, Camera, CreditCard, Eye, EyeOff, User, Wand2,
-  Pin, Cake, AlertCircle, CalendarCheck, Tag, StickyNote, BellRing, CheckCircle2
+  Pin, Cake, AlertCircle, CalendarCheck, Tag, StickyNote, BellRing, CheckCircle2, MessageCircle, Phone
 } from 'lucide-react';
 import newLogo from '../assets/logo.svg';
 import Papa from 'papaparse';
 import { AreaChart, Area, BarChart, Bar, Legend, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import WhatsAppModal from '../components/WhatsAppModal';
+import { DEFAULT_WHATSAPP_TEMPLATES, TEMPLATE_LABELS, normalizeMalaysianPhone, buildWhatsAppUrl } from '../lib/whatsapp';
 
 // --- Helper Functions ---
 const getGreeting = () => {
@@ -902,6 +904,140 @@ export default function Dashboard({ session }) {
     reminderTime: '09:00 AM',
     isPinned: false
   });
+
+  // --- WHATSAPP AUTOMATION STATES & HELPERS ---
+  const [whatsAppModalConfig, setWhatsAppModalConfig] = useState({
+    isOpen: false,
+    client: null,
+    initialType: 'session_reminder',
+    data: {}
+  });
+  const [customWhatsAppTemplates, setCustomWhatsAppTemplates] = useState(() => {
+    try {
+      const saved = localStorage.getItem('trackpoint_whatsapp_templates');
+      return saved ? JSON.parse(saved) : DEFAULT_WHATSAPP_TEMPLATES;
+    } catch(e) {
+      return DEFAULT_WHATSAPP_TEMPLATES;
+    }
+  });
+  const [settingsWhatsAppSelectedType, setSettingsWhatsAppSelectedType] = useState('session_reminder');
+  const [whatsAppTemplateSavedMsg, setWhatsAppTemplateSavedMsg] = useState(false);
+
+  const handleUpdateWhatsAppTemplate = (type, newContent) => {
+    setCustomWhatsAppTemplates(prev => {
+      const updated = { ...prev, [type]: newContent };
+      try {
+        localStorage.setItem('trackpoint_whatsapp_templates', JSON.stringify(updated));
+      } catch(e) {}
+      return updated;
+    });
+  };
+
+  const handleSaveWhatsAppTemplates = () => {
+    try {
+      localStorage.setItem('trackpoint_whatsapp_templates', JSON.stringify(customWhatsAppTemplates));
+      setWhatsAppTemplateSavedMsg(true);
+      setTimeout(() => setWhatsAppTemplateSavedMsg(false), 2500);
+    } catch(e) {
+      console.error('Error saving whatsapp templates:', e);
+    }
+  };
+
+  const handleResetWhatsAppTemplate = (type) => {
+    setCustomWhatsAppTemplates(prev => {
+      const updated = { ...prev, [type]: DEFAULT_WHATSAPP_TEMPLATES[type] };
+      try {
+        localStorage.setItem('trackpoint_whatsapp_templates', JSON.stringify(updated));
+      } catch(e) {}
+      return updated;
+    });
+  };
+
+  const openWhatsAppModal = ({ client, type = 'session_reminder', data = {} }) => {
+    setWhatsAppModalConfig({
+      isOpen: true,
+      client,
+      initialType: type,
+      data
+    });
+  };
+
+  const handleSendWhatsAppSessionReminder = (attendee, session) => {
+    const matchedClient = (clients || []).find(c => c && c.id === attendee.client_id) || {
+      id: attendee.client_id,
+      name: attendee.name,
+      phone: attendee.phone || ''
+    };
+    openWhatsAppModal({
+      client: matchedClient,
+      type: 'session_reminder',
+      data: { session }
+    });
+  };
+
+  const handleSendWhatsAppRenewal = (client) => {
+    openWhatsAppModal({
+      client,
+      type: 'low_package',
+      data: { client, sessions_left: client.remaining_package, package: client.package }
+    });
+  };
+
+  const handleSendWhatsAppMembershipExpiry = (client) => {
+    let daysLeft = '';
+    if (client.expiry) {
+      const expDate = new Date(client.expiry);
+      const diffTime = expDate - new Date();
+      daysLeft = Math.max(0, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
+    }
+    openWhatsAppModal({
+      client,
+      type: 'membership_expiry',
+      data: { client, expiry_date: client.expiry, days_left: daysLeft }
+    });
+  };
+
+  const handleShareWorkoutToWhatsApp = (client, workoutLog) => {
+    if (!client) return;
+    openWhatsAppModal({
+      client,
+      type: 'workout_summary',
+      data: { client, workout: workoutLog }
+    });
+  };
+
+  const handleSendWhatsAppPaymentReceipt = (transaction) => {
+    const matchedClient = (clients || []).find(c => c && (c.id === transaction.client_name || c.name === transaction.client_name)) || {
+      name: transaction.client_name || 'Valued Client',
+      phone: ''
+    };
+    openWhatsAppModal({
+      client: matchedClient,
+      type: 'payment_receipt',
+      data: {
+        client: matchedClient,
+        amount: transaction.amount,
+        package: transaction.description || 'Coaching Package',
+        date: new Date(transaction.created_at).toLocaleDateString('en-GB')
+      }
+    });
+  };
+
+  const handleSendWhatsAppInactivity = (client) => {
+    openWhatsAppModal({
+      client,
+      type: 'inactivity_checkin',
+      data: { client }
+    });
+  };
+
+  const handleSendWhatsAppBirthday = (client) => {
+    openWhatsAppModal({
+      client,
+      type: 'birthday',
+      data: { client }
+    });
+  };
 
   // Sync notes to localStorage
   useEffect(() => {
@@ -6012,6 +6148,15 @@ export default function Dashboard({ session }) {
                             </div>
 
                             <button
+                              type="button"
+                              onClick={() => handleSendWhatsAppSessionReminder(attendee, selectedSession)}
+                              className="p-3 rounded-xl bg-white text-[#25D366] hover:bg-emerald-50 border border-gray-150 transition-all cursor-pointer shadow-sm"
+                              title="Send WhatsApp Reminder"
+                            >
+                              <MessageSquare size={18} />
+                            </button>
+
+                            <button
                               onClick={() => toggleAttendance(attendee.booking_id, attendee.status)}
                               className={`p-3 rounded-xl transition-all ${attendee.status === 'Attended' ? 'bg-emerald-50 text-emerald-600 border border-emerald-100' : 'bg-white text-[#898A8D] border border-gray-150'}`}
                             >
@@ -7007,16 +7152,26 @@ export default function Dashboard({ session }) {
                                                   <td className="py-3 pr-4 text-right w-[8%]">
                                                     <div className="flex items-center justify-end gap-2">
                                                       {t.amount > 0 && !t.is_backlog && (
-                                                        <button
-                                                          onClick={() => {
-                                                            setSelectedInvoiceTransaction(t);
-                                                            setIsInvoiceModalOpen(true);
-                                                          }}
-                                                          className="p-1.5 text-blue-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all flex items-center justify-center"
-                                                          title="Download Invoice PDF"
-                                                        >
-                                                          <FileText size={14} />
-                                                        </button>
+                                                        <>
+                                                          <button
+                                                            type="button"
+                                                            onClick={() => handleSendWhatsAppPaymentReceipt(t)}
+                                                            className="p-1.5 text-[#25D366] hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-all flex items-center justify-center cursor-pointer"
+                                                            title="Send WhatsApp Payment Receipt"
+                                                          >
+                                                            <MessageSquare size={14} />
+                                                          </button>
+                                                          <button
+                                                            onClick={() => {
+                                                              setSelectedInvoiceTransaction(t);
+                                                              setIsInvoiceModalOpen(true);
+                                                            }}
+                                                            className="p-1.5 text-blue-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all flex items-center justify-center"
+                                                            title="Download Invoice PDF"
+                                                          >
+                                                            <FileText size={14} />
+                                                          </button>
+                                                        </>
                                                       )}
                                                       <button
                                                         onClick={() => handleDeleteTransaction(t.id)}
@@ -7090,10 +7245,22 @@ export default function Dashboard({ session }) {
                                           </span>
                                         </div>
                                       </div>
-                                      <div className="text-right shrink-0 ml-3">
-                                        <span className="text-emerald-600 font-black text-sm block">
-                                          {isRevenueHidden ? 'RM ••••' : `+RM ${Number(t.amount).toFixed(2)}`}
-                                        </span>
+                                      <div className="text-right shrink-0 ml-3 flex items-center gap-2">
+                                        <div>
+                                          <span className="text-emerald-600 font-black text-sm block">
+                                            {isRevenueHidden ? 'RM ••••' : `+RM ${Number(t.amount).toFixed(2)}`}
+                                          </span>
+                                        </div>
+                                        {t.amount > 0 && !t.is_backlog && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSendWhatsAppPaymentReceipt(t)}
+                                            className="p-2 bg-white text-[#25D366] rounded-xl border border-gray-150 shadow-sm active:scale-95"
+                                            title="Send WhatsApp Receipt"
+                                          >
+                                            <MessageSquare size={14} />
+                                          </button>
+                                        )}
                                       </div>
                                     </div>
                                   ))}
@@ -7487,6 +7654,17 @@ export default function Dashboard({ session }) {
                                     </td>
                                     <td className="py-4 px-4 text-right">
                                       <div className="flex gap-2 justify-end opacity-0 group-hover:opacity-100 transition-opacity">
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            openWhatsAppModal({ client, type: 'session_reminder' });
+                                          }}
+                                          className="p-2 text-[#25D366] hover:bg-emerald-50 bg-white rounded-lg shadow-sm hover:shadow transition-all"
+                                          title="WhatsApp Client"
+                                        >
+                                          <MessageSquare size={18} />
+                                        </button>
                                         <button onClick={(e) => { e.stopPropagation(); handleArchiveClient(client.id, client.status); }} className="p-2 text-[#898A8D] hover:text-[#0B4550] bg-white rounded-lg shadow-sm hover:shadow transition-all" title={client.status === 'Archived' ? 'Restore' : 'Archive'}>
                                           <Download size={18} className={client.status === 'Archived' ? "rotate-180" : ""} />
                                         </button>
@@ -7597,6 +7775,15 @@ export default function Dashboard({ session }) {
                             }`}>
                             {selectedClient.status || 'Active'}
                           </span>
+                          <button
+                            type="button"
+                            onClick={() => openWhatsAppModal({ client: selectedClient, type: 'session_reminder' })}
+                            className="p-2 text-[#25D366] hover:bg-emerald-50 bg-gray-50 rounded-lg transition-colors flex items-center gap-1 font-bold text-xs cursor-pointer"
+                            title="Chat on WhatsApp"
+                          >
+                            <MessageSquare size={18} />
+                            <span className="hidden sm:inline">WhatsApp</span>
+                          </button>
                           <button onClick={() => handleArchiveClient(selectedClient.id, selectedClient.status)} className="p-2 text-[#898A8D] hover:text-[#0B4550] bg-gray-50 hover:bg-gray-100 rounded-lg transition-colors" title={selectedClient.status === 'Archived' ? 'Restore' : 'Archive'}>
                             <Download size={18} className={selectedClient.status === 'Archived' ? "rotate-180" : ""} />
                           </button>
@@ -7999,6 +8186,15 @@ export default function Dashboard({ session }) {
                                     />
                                     <div className="flex justify-end gap-3 items-center shrink-0 border-t border-gray-50 pt-3 mt-3">
                                       {workoutLogsSavedMsg && <span className="text-emerald-500 text-xs font-bold flex items-center gap-1"><Check size={14} /> Saved!</span>}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleShareWorkoutToWhatsApp(selectedClient, activeLog)}
+                                        className="bg-[#25D366] hover:bg-[#20bd5a] text-white px-3.5 py-2 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 shadow-sm active:scale-95 cursor-pointer"
+                                        title="Share workout log with client via WhatsApp"
+                                      >
+                                        <MessageSquare size={14} />
+                                        Share to WhatsApp
+                                      </button>
                                       <button
                                         onClick={handleSaveWorkoutLogs}
                                         disabled={isSavingWorkoutLogs}
@@ -9078,6 +9274,15 @@ export default function Dashboard({ session }) {
                                           {attendee.status}
                                         </span>
                                       </div>
+                                      {/* WHATSAPP REMINDER */}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSendWhatsAppSessionReminder(attendee, selectedSession)}
+                                        className="p-3 rounded-xl bg-white text-[#25D366] hover:bg-emerald-50 hover:border-emerald-200 transition-colors shadow-sm border border-gray-200 cursor-pointer"
+                                        title="Send WhatsApp Session Reminder"
+                                      >
+                                        <MessageSquare size={24} />
+                                      </button>
                                       {/* ATTENDANCE TOGGLE */}
                                       <button onClick={() => toggleAttendance(attendee.booking_id, attendee.status)} className={`p-3 rounded-xl transition-colors ${attendee.status === 'Attended' ? 'bg-emerald-100 text-emerald-600' : 'bg-white text-gray-300 hover:text-emerald-500 shadow-sm border border-gray-200'}`} title="Toggle Attendance">
                                         <CheckSquare size={24} />
@@ -10066,6 +10271,119 @@ export default function Dashboard({ session }) {
                   <div>
                     <label className="text-[#898A8D] font-bold text-xs uppercase tracking-widest mb-2 block">Account Number</label>
                     <input type="text" value={settingsForm.bank_account_number} onChange={(e) => setSettingsForm({ ...settingsForm, bank_account_number: e.target.value })} className="w-full bg-[#F9F7F2] border border-gray-100 rounded-2xl py-3.5 px-4 font-semibold text-lg text-[#0B4550] outline-none focus:border-[#E6FF2B]" placeholder="e.g. 564892482390" />
+                  </div>
+                </div>
+              </div>
+
+              {/* WHATSAPP AUTOMATION & MESSAGE TEMPLATES */}
+              <div className="bg-white rounded-3xl p-5 md:p-8 shadow-sm border border-gray-100 space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-gray-100 gap-3">
+                  <div>
+                    <h3 className="font-bold text-2xl text-[#0B4550] flex items-center gap-2">
+                      <MessageSquare size={24} className="text-[#25D366]" /> WhatsApp Automation & Templates
+                    </h3>
+                    <p className="text-xs text-[#898A8D] font-bold mt-1">
+                      Customize standard coaching dispatch messages with dynamic variables.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {whatsAppTemplateSavedMsg && (
+                      <span className="text-emerald-600 text-xs font-bold flex items-center gap-1">
+                        <Check size={14} /> Templates Saved!
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleResetWhatsAppTemplate(settingsWhatsAppSelectedType)}
+                      className="px-3 py-2 rounded-xl text-xs font-bold text-[#898A8D] hover:text-[#0B4550] hover:bg-gray-100 transition-colors cursor-pointer"
+                      title="Reset selected template to default"
+                    >
+                      Reset Active
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveWhatsAppTemplates}
+                      className="px-4 py-2 bg-[#0B4550] text-[#E6FF2B] rounded-xl text-xs font-black shadow-sm hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      Save Templates
+                    </button>
+                  </div>
+                </div>
+
+                {/* Template Category Selector */}
+                <div className="space-y-2">
+                  <label className="text-xs font-extrabold text-[#898A8D] uppercase tracking-wider block">
+                    Select Template Category
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { key: 'session_reminder', label: 'Session Reminder' },
+                      { key: 'booking_confirmation', label: 'Booking Confirmed' },
+                      { key: 'low_package', label: 'Package Renewal' },
+                      { key: 'membership_expiry', label: 'Membership Expiry' },
+                      { key: 'workout_summary', label: 'Workout Summary' },
+                      { key: 'payment_receipt', label: 'Payment Receipt' },
+                      { key: 'inactivity_checkin', label: 'Inactivity Check-in' },
+                      { key: 'birthday', label: 'Birthday Wish' }
+                    ].map(item => {
+                      const isSel = settingsWhatsAppSelectedType === item.key;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => setSettingsWhatsAppSelectedType(item.key)}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            isSel
+                              ? 'bg-[#0B4550] text-[#E6FF2B] shadow-sm'
+                              : 'bg-[#F9F7F2] text-[#0B4550]/70 hover:bg-gray-200/70 hover:text-[#0B4550]'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Template Editor */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-extrabold text-[#898A8D] uppercase tracking-wider">
+                      Template Message Format
+                    </label>
+                    <span className="text-[11px] text-gray-400 font-semibold">
+                      {(customWhatsAppTemplates[settingsWhatsAppSelectedType] || '').length} characters
+                    </span>
+                  </div>
+                  <textarea
+                    rows="4"
+                    value={customWhatsAppTemplates[settingsWhatsAppSelectedType] || ''}
+                    onChange={(e) => handleUpdateWhatsAppTemplate(settingsWhatsAppSelectedType, e.target.value)}
+                    className="w-full bg-[#F9F7F2]/60 border border-gray-200 rounded-2xl p-4 text-xs font-medium text-[#0B4550] leading-relaxed outline-none focus:border-[#25D366] focus:bg-white transition-all resize-none"
+                    placeholder="Enter message template..."
+                  />
+                </div>
+
+                {/* Dynamic Variables Guide */}
+                <div className="bg-[#F9F7F2] p-4 rounded-2xl border border-gray-150">
+                  <p className="text-xs font-extrabold text-[#0B4550] uppercase tracking-wider mb-2 flex items-center gap-1.5">
+                    <Sparkles size={13} className="text-[#0B4550]" /> Available Dynamic Tags (Auto-Replaced):
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 text-[11px]">
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;name&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;session&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;date&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;time&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;location&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;sessions_left&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;package&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;expiry_date&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;days_left&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;amount&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;title&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;content&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;gym_name&#125;</span>
+                    <span className="px-2 py-0.5 bg-white border border-gray-200 rounded-md font-mono font-bold text-[#0B4550]">&#123;payment_info&#125;</span>
                   </div>
                 </div>
               </div>
@@ -13340,14 +13658,13 @@ export default function Dashboard({ session }) {
                           </div>
                         </div>
                         {c.phone && (
-                          <a
-                            href={`https://wa.me/${c.phone.replace(/\D/g, '')}?text=${encodeURIComponent(`Happy Birthday ${c.name}! 🎉 Wishing you strength, health and happiness from TrackPoint!`)}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-3 py-1.5 bg-[#0B4550] text-[#E6FF2B] rounded-xl text-[10px] font-black hover:scale-105 active:scale-95 transition-all shadow-sm"
+                          <button
+                            type="button"
+                            onClick={() => handleSendWhatsAppBirthday(c)}
+                            className="px-3 py-1.5 bg-[#25D366] text-white rounded-xl text-[10px] font-black hover:scale-105 active:scale-95 transition-all shadow-sm flex items-center gap-1 cursor-pointer"
                           >
-                            Wish on WhatsApp
-                          </a>
+                            <MessageSquare size={12} /> Wish on WhatsApp
+                          </button>
                         )}
                       </div>
                     ))}
@@ -13383,6 +13700,14 @@ export default function Dashboard({ session }) {
                             <span className="px-2.5 py-1 bg-rose-600 text-white font-black text-[10px] rounded-full">
                               {rem === 0 ? '0 sessions left' : `${rem} session${rem > 1 ? 's' : ''} left`}
                             </span>
+                            <button
+                              type="button"
+                              onClick={() => handleSendWhatsAppRenewal(c)}
+                              className="px-2.5 py-1 bg-[#25D366] text-white rounded-lg text-[10px] font-black hover:scale-105 active:scale-95 transition-all shadow-sm flex items-center gap-1 cursor-pointer"
+                              title="Send WhatsApp renewal alert"
+                            >
+                              <MessageSquare size={11} /> WhatsApp
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -13424,17 +13749,27 @@ export default function Dashboard({ session }) {
                           <p className="font-bold text-xs text-[#0B4550]">{c.name}</p>
                           <p className="text-[10px] text-amber-800 font-semibold">Expires: {c.expiry} ({getExpiryText(c)})</p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedClient(c);
-                            handleNavigateToPage('Clients');
-                            setShowBriefingModal(false);
-                          }}
-                          className="px-2.5 py-1 bg-white text-[#0B4550] border border-gray-200 rounded-lg text-[10px] font-bold hover:bg-gray-100 transition-colors cursor-pointer"
-                        >
-                          Renew
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSendWhatsAppMembershipExpiry(c)}
+                            className="px-2.5 py-1 bg-[#25D366] text-white rounded-lg text-[10px] font-black hover:scale-105 active:scale-95 transition-all shadow-sm flex items-center gap-1 cursor-pointer"
+                            title="Send WhatsApp membership renewal alert"
+                          >
+                            <MessageSquare size={11} /> WhatsApp
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedClient(c);
+                              handleNavigateToPage('Clients');
+                              setShowBriefingModal(false);
+                            }}
+                            className="px-2.5 py-1 bg-white text-[#0B4550] border border-gray-200 rounded-lg text-[10px] font-bold hover:bg-gray-100 transition-colors cursor-pointer"
+                          >
+                            Profile
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -13673,6 +14008,17 @@ export default function Dashboard({ session }) {
           </div>
         </div>
       )}
+      {/* --- WHATSAPP COACH DISPATCH MODAL --- */}
+      <WhatsAppModal
+        isOpen={whatsAppModalConfig.isOpen}
+        onClose={() => setWhatsAppModalConfig(prev => ({ ...prev, isOpen: false }))}
+        client={whatsAppModalConfig.client}
+        initialType={whatsAppModalConfig.initialType}
+        data={whatsAppModalConfig.data}
+        customTemplates={customWhatsAppTemplates}
+        settings={settingsForm}
+      />
+
       {showMobileRosterDrawer && renderMobileRosterDrawer()}
     </div>
   );
