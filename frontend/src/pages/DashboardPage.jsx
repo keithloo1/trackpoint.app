@@ -953,6 +953,14 @@ export default function Dashboard({ session }) {
     });
   };
 
+  const [dismissedBirthdayBannerDate, setDismissedBirthdayBannerDate] = useState(() => {
+    try {
+      return localStorage.getItem('trackpoint_dismissed_birthday_banner') || '';
+    } catch (e) {
+      return '';
+    }
+  });
+
   const openWhatsAppModal = ({ client, type = 'session_reminder', data = {} }) => {
     setWhatsAppModalConfig({
       isOpen: true,
@@ -6350,6 +6358,70 @@ export default function Dashboard({ session }) {
       {/* MAIN CONTENT AREA */}
       {/* pb-36 ensures content isn't hidden behind the mobile bottom nav on small screens, xl:pb-8 removes the gap on desktop */}
       <main className="tablet-main-content flex-1 h-full overflow-y-auto p-4 md:p-6 lg:p-8 pb-36 xl:pb-8 relative">
+
+        {/* --- TOP BIRTHDAY CELEBRATION BANNER --- */}
+        {activePage !== 'ClassMode' && briefingBirthdays.length > 0 && dismissedBirthdayBannerDate !== todayDateStr && (
+          <div className="mb-6 rounded-3xl bg-gradient-to-r from-[#0B4550] via-[#0f5663] to-[#0B4550] text-white p-4 sm:p-5 shadow-lg border border-[#E6FF2B]/30 relative overflow-hidden animate-in slide-in-from-top duration-300">
+            {/* Festive ambient glow */}
+            <div className="absolute -right-8 -top-8 w-32 h-32 bg-[#E6FF2B]/10 rounded-full blur-2xl pointer-events-none"></div>
+            <div className="absolute -left-8 -bottom-8 w-32 h-32 bg-amber-400/10 rounded-full blur-2xl pointer-events-none"></div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 relative z-10">
+              {/* Left: Birthday info */}
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-12 h-12 rounded-2xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center text-2xl shadow-md shrink-0">
+                  🎂
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[10px] font-black uppercase tracking-widest bg-[#E6FF2B]/20 text-[#E6FF2B] px-2.5 py-0.5 rounded-full border border-[#E6FF2B]/30">
+                      Birthday Today 🎉
+                    </span>
+                    <span className="text-xs text-gray-300 font-bold hidden sm:inline">•</span>
+                    <span className="text-xs text-gray-300 font-bold hidden sm:inline">Make their day special!</span>
+                  </div>
+                  <div className="flex items-center gap-2 mt-1 flex-wrap">
+                    {briefingBirthdays.map((c, idx) => (
+                      <span key={c.id} className="text-base sm:text-lg font-black text-white flex items-center gap-1">
+                        {c.name}
+                        {idx < briefingBirthdays.length - 1 && <span className="text-gray-400 font-normal">,</span>}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Right: Actions */}
+              <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+                {briefingBirthdays.map(c => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => handleSendWhatsAppBirthday(c)}
+                    className="px-4 py-2.5 bg-[#25D366] hover:bg-[#20bd5a] text-white rounded-2xl text-xs font-black shadow-md hover:scale-[1.03] active:scale-[0.97] transition-all flex items-center gap-1.5 cursor-pointer"
+                    title={`Wish ${c.name} on WhatsApp`}
+                  >
+                    <MessageSquare size={15} />
+                    <span>Wish {briefingBirthdays.length > 1 ? c.name.split(' ')[0] : 'on WhatsApp'}</span>
+                  </button>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const dateStr = getMalaysiaTimeInfo().dateStr;
+                    localStorage.setItem('trackpoint_dismissed_birthday_banner', dateStr);
+                    setDismissedBirthdayBannerDate(dateStr);
+                  }}
+                  className="w-9 h-9 rounded-2xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-all cursor-pointer ml-1"
+                  title="Dismiss banner for today"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* UNIVERSAL DYNAMIC HEADER - Hidden in ClassMode */}
         {activePage !== 'ClassMode' && (
