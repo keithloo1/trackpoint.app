@@ -4,6 +4,7 @@ import { supabase } from './supabaseClient';
 import LoginPage from './pages/LoginPage';
 import Dashboard from './pages/DashboardPage';
 import ClientDashboard from './pages/ClientDashboard';
+import StudioCheckIn from './pages/StudioCheckIn';
 
 export default function App() {
   const [session, setSession] = useState(null);
@@ -46,6 +47,9 @@ export default function App() {
 
           {/* 📱 CLIENT PORTAL: A public route that uses the unique Client ID in the URL */}
           <Route path="/client/:clientId" element={<ClientDashboard />} />
+
+          {/* 🥊 FRONT-DESK STUDIO CHECK-IN: Scanned by members via QR Code */}
+          <Route path="/checkin" element={<StudioCheckIn />} />
 
         </Routes>
       </div>

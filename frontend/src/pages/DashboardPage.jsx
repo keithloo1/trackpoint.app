@@ -5,12 +5,14 @@ import {
   Settings, LogOut, Search, Bell,
   ChevronLeft, ChevronRight, ChevronDown, TrendingUp, TrendingDown, ArrowUpRight, RotateCw,
   DollarSign, Download, FileText, Plus, ArrowLeft, Copy, Check, Clock, MapPin, CheckSquare, X, Square, ArrowRight, Save, Trash2, Upload, Minus, LayoutGrid, List, Edit3, Lock, Monitor, Unlock, Sparkles, Send, Bot, MessageSquare, Award, Camera, CreditCard, Eye, EyeOff, User, Wand2,
-  Pin, Cake, AlertCircle, CalendarCheck, Tag, StickyNote, BellRing, CheckCircle2, MessageCircle, Phone
+  Pin, Cake, AlertCircle, CalendarCheck, Tag, StickyNote, BellRing, CheckCircle2, MessageCircle, Phone, QrCode
 } from 'lucide-react';
 import newLogo from '../assets/logo.svg';
 import Papa from 'papaparse';
 import { AreaChart, Area, BarChart, Bar, Legend, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import WhatsAppModal from '../components/WhatsAppModal';
+import StudioQRModal from '../components/StudioQRModal';
+import PortalBroadcastModal from '../components/PortalBroadcastModal';
 import { DEFAULT_WHATSAPP_TEMPLATES, TEMPLATE_LABELS, normalizeMalaysianPhone, buildWhatsAppUrl } from '../lib/whatsapp';
 
 // --- Helper Functions ---
@@ -261,7 +263,11 @@ const parseNotesAndMetadata = (rawNotes) => {
     trialMeta: { checklist: [false, false, false, false], status: 'Pending' },
     sessionNotes: {},
     address: '',
-    workoutLogs: []
+    workoutLogs: [],
+    clientSecurity: { pin: '' },
+    dualPackages: null,
+    coachFeedback: '',
+    portalLinkSentAt: ''
   };
 
   let notes = '';
@@ -269,90 +275,94 @@ const parseNotesAndMetadata = (rawNotes) => {
   let sessionNotes = {};
   let address = '';
   let workoutLogs = [];
+  let clientSecurity = { pin: '' };
+  let dualPackages = null;
+  let coachFeedback = '';
+  let portalLinkSentAt = '';
 
-  // Extract Workout Logs
-  if (rawNotes.includes('---WORKOUT_LOGS---')) {
-    const workoutParts = rawNotes.split('---WORKOUT_LOGS---');
-    let workoutContent = workoutParts[1] || '';
-    const delimiters = ['---TRIAL_META---', '---SESSION_NOTES---', '---ADDRESS_META---'];
-    for (const d of delimiters) {
-      if (workoutContent.includes(d)) {
-        workoutContent = workoutContent.split(d)[0];
+  const allDelimiters = [
+    '---TRIAL_META---',
+    '---SESSION_NOTES---',
+    '---ADDRESS_META---',
+    '---WORKOUT_LOGS---',
+    '---CLIENT_SECURITY---',
+    '---DUAL_PACKAGES---',
+    '---COACH_FEEDBACK---',
+    '---PORTAL_SENT---'
+  ];
+
+  const extract = (tag) => {
+    if (!rawNotes.includes(tag)) return '';
+    let part = rawNotes.split(tag)[1] || '';
+    for (const d of allDelimiters) {
+      if (d !== tag && part.includes(d)) {
+        part = part.split(d)[0];
       }
     }
-    try {
-      workoutLogs = JSON.parse(workoutContent.trim());
-    } catch (e) {
-      console.error("Error parsing workout logs: ", e);
-    }
+    return part.trim();
+  };
+
+  // Workout Logs
+  const wContent = extract('---WORKOUT_LOGS---');
+  if (wContent) {
+    try { workoutLogs = JSON.parse(wContent); } catch (e) {}
   }
 
-  // Extract Session Notes
-  if (rawNotes.includes('---SESSION_NOTES---')) {
-    const sessionParts = rawNotes.split('---SESSION_NOTES---');
-    let sessionContent = sessionParts[1] || '';
-    const delimiters = ['---TRIAL_META---', '---ADDRESS_META---', '---WORKOUT_LOGS---'];
-    for (const d of delimiters) {
-      if (sessionContent.includes(d)) {
-        sessionContent = sessionContent.split(d)[0];
-      }
-    }
-    try {
-      sessionNotes = JSON.parse(sessionContent.trim());
-    } catch (e) {
-      console.error("Error parsing session notes: ", e);
-    }
+  // Session Notes
+  const sContent = extract('---SESSION_NOTES---');
+  if (sContent) {
+    try { sessionNotes = JSON.parse(sContent); } catch (e) {}
   }
 
-  // Extract Address Meta
-  if (rawNotes.includes('---ADDRESS_META---')) {
-    const addressParts = rawNotes.split('---ADDRESS_META---');
-    let addressContent = addressParts[1] || '';
-    const delimiters = ['---SESSION_NOTES---', '---TRIAL_META---', '---WORKOUT_LOGS---'];
-    for (const d of delimiters) {
-      if (addressContent.includes(d)) {
-        addressContent = addressContent.split(d)[0];
-      }
-    }
-    address = addressContent.trim();
+  // Address
+  address = extract('---ADDRESS_META---');
+
+  // Trial Meta
+  const tContent = extract('---TRIAL_META---');
+  if (tContent) {
+    try { trialMeta = JSON.parse(tContent); } catch (e) {}
   }
 
-  // Extract Trial Meta
-  if (rawNotes.includes('---TRIAL_META---')) {
-    const trialParts = rawNotes.split('---TRIAL_META---');
-    let trialContent = trialParts[1] || '';
-    const delimiters = ['---SESSION_NOTES---', '---ADDRESS_META---', '---WORKOUT_LOGS---'];
-    for (const d of delimiters) {
-      if (trialContent.includes(d)) {
-        trialContent = trialContent.split(d)[0];
-      }
-    }
-    try {
-      trialMeta = JSON.parse(trialContent.trim());
-    } catch (e) {
-      console.error("Error parsing trial metadata: ", e);
-    }
+  // Client Security (4-digit PIN)
+  const secContent = extract('---CLIENT_SECURITY---');
+  if (secContent) {
+    try { clientSecurity = JSON.parse(secContent); } catch (e) {}
   }
+
+  // Dual Packages
+  const dpContent = extract('---DUAL_PACKAGES---');
+  if (dpContent) {
+    try { dualPackages = JSON.parse(dpContent); } catch (e) {}
+  }
+
+  // Coach Feedback
+  coachFeedback = extract('---COACH_FEEDBACK---');
+
+  // Portal Sent At
+  portalLinkSentAt = extract('---PORTAL_SENT---');
 
   // Clean raw notes of all metadata sections to get the user's plain text notes
   let cleanNotes = rawNotes;
-  const sections = ['---TRIAL_META---', '---SESSION_NOTES---', '---ADDRESS_META---', '---WORKOUT_LOGS---'];
-  for (const sec of sections) {
+  for (const sec of allDelimiters) {
     if (cleanNotes.includes(sec)) {
       cleanNotes = cleanNotes.split(sec)[0];
     }
   }
   notes = cleanNotes.trim();
 
-  return { notes, trialMeta, sessionNotes, address, workoutLogs };
+  return { notes, trialMeta, sessionNotes, address, workoutLogs, clientSecurity, dualPackages, coachFeedback, portalLinkSentAt };
 };
 
-const serializeNotesAndMetadata = (notes, trialMeta, sessionNotes = {}, address = '', workoutLogs = []) => {
-  let result = `${notes.trim()}`;
-  result += `\n\n---TRIAL_META---\n${JSON.stringify(trialMeta)}`;
-  result += `\n\n---SESSION_NOTES---\n${JSON.stringify(sessionNotes)}`;
-  result += `\n\n---ADDRESS_META---\n${address.trim()}`;
-  result += `\n\n---WORKOUT_LOGS---\n${JSON.stringify(workoutLogs)}`;
+const serializeNotesAndMetadata = (notes, trialMeta, sessionNotes = {}, address = '', workoutLogs = [], clientSecurity = null, dualPackages = null, coachFeedback = '', portalLinkSentAt = '') => {
+  let result = `${(notes || '').trim()}`;
+  if (trialMeta) result += `\n\n---TRIAL_META---\n${JSON.stringify(trialMeta)}`;
+  if (sessionNotes && Object.keys(sessionNotes).length > 0) result += `\n\n---SESSION_NOTES---\n${JSON.stringify(sessionNotes)}`;
+  if (address) result += `\n\n---ADDRESS_META---\n${address.trim()}`;
+  if (workoutLogs && workoutLogs.length > 0) result += `\n\n---WORKOUT_LOGS---\n${JSON.stringify(workoutLogs)}`;
+  if (clientSecurity && (clientSecurity.pin || clientSecurity.pinSet)) result += `\n\n---CLIENT_SECURITY---\n${JSON.stringify(clientSecurity)}`;
+  if (dualPackages) result += `\n\n---DUAL_PACKAGES---\n${JSON.stringify(dualPackages)}`;
+  if (coachFeedback) result += `\n\n---COACH_FEEDBACK---\n${coachFeedback.trim()}`;
+  if (portalLinkSentAt) result += `\n\n---PORTAL_SENT---\n${portalLinkSentAt.trim()}`;
   return result;
 };
 
@@ -609,6 +619,10 @@ export default function Dashboard({ session }) {
   const [undoTargetBookingId, setUndoTargetBookingId] = useState(null);
   const [showUndoPinModal, setShowUndoPinModal] = useState(false);
   const [classSearchQuery, setClassSearchQuery] = useState('');
+
+  // --- BKYD STUDIO QR & BROADCAST MODALS ---
+  const [showStudioQrModal, setShowStudioQrModal] = useState(false);
+  const [showBroadcastModal, setShowBroadcastModal] = useState(false);
 
   // --- ATTENDANCE SUMMARY MODAL STATES ---
   const [showAttendanceSummaryModal, setShowAttendanceSummaryModal] = useState(false);
@@ -3957,7 +3971,32 @@ export default function Dashboard({ session }) {
       const { data: { user } } = await supabase.auth.getUser();
 
       const clientAddress = newClientData.address || '';
-      const notesWithAddress = serializeNotesAndMetadata('', { checklist: [false, false, false, false], status: 'Pending' }, {}, clientAddress);
+      let dualPackages = null;
+      let initialPkg = parseInt(newClientData.initial_package) || 0;
+      let remainingPkg = parseInt(newClientData.remaining_package) || 0;
+
+      if (newClientData.client_type === 'Group & PT') {
+        const initPt = parseInt(newClientData.initial_pt) || 0;
+        const remPt = newClientData.remaining_pt !== '' ? (parseInt(newClientData.remaining_pt) || 0) : initPt;
+        const initGroup = parseInt(newClientData.initial_group) || 0;
+        const remGroup = newClientData.remaining_group !== '' ? (parseInt(newClientData.remaining_group) || 0) : initGroup;
+        dualPackages = {
+          pt: { initial: initPt, remaining: remPt, used: Math.max(0, initPt - remPt) },
+          group: { initial: initGroup, remaining: remGroup, used: Math.max(0, initGroup - remGroup) }
+        };
+        initialPkg = initPt + initGroup;
+        remainingPkg = remPt + remGroup;
+      }
+
+      const notesWithAddress = serializeNotesAndMetadata(
+        '',
+        { checklist: [false, false, false, false], status: 'Pending' },
+        {},
+        clientAddress,
+        [],
+        null,
+        dualPackages
+      );
 
       const { error } = await supabase
         .from('clients')
@@ -3973,11 +4012,11 @@ export default function Dashboard({ session }) {
           unlimited: newClientData.unlimited,
           client_type: newClientData.client_type,
           member_status: newClientData.member_status,
-          initial_package: parseInt(newClientData.initial_package) || 0,
-          remaining_package: parseInt(newClientData.remaining_package) || 0,
+          initial_package: initialPkg,
+          remaining_package: remainingPkg,
           date_paid: newClientData.date_paid || null,
-          total_sessions: parseInt(newClientData.initial_package) || 0,
-          used_sessions: (parseInt(newClientData.initial_package) || 0) - (parseInt(newClientData.remaining_package) || 0),
+          total_sessions: initialPkg,
+          used_sessions: Math.max(0, initialPkg - remainingPkg),
           status: 'Active'
         }]);
 
@@ -4881,7 +4920,36 @@ export default function Dashboard({ session }) {
       delete sanitizedForm.address; // Prevent PostgREST column missing error
 
       const parsedNotes = parseNotesAndMetadata(selectedClient.notes);
-      const updatedNotes = serializeNotesAndMetadata(parsedNotes.notes, parsedNotes.trialMeta, parsedNotes.sessionNotes, clientAddress, parsedNotes.workoutLogs);
+      let updatedDualPackages = parsedNotes.dualPackages;
+      if (sanitizedForm.client_type === 'Group & PT') {
+        const initPt = parseInt(sanitizedForm.initial_pt) || 0;
+        const remPt = sanitizedForm.remaining_pt !== '' && sanitizedForm.remaining_pt !== undefined ? (parseInt(sanitizedForm.remaining_pt) || 0) : initPt;
+        const initGroup = parseInt(sanitizedForm.initial_group) || 0;
+        const remGroup = sanitizedForm.remaining_group !== '' && sanitizedForm.remaining_group !== undefined ? (parseInt(sanitizedForm.remaining_group) || 0) : initGroup;
+        updatedDualPackages = {
+          pt: { initial: initPt, remaining: remPt, used: Math.max(0, initPt - remPt) },
+          group: { initial: initGroup, remaining: remGroup, used: Math.max(0, initGroup - remGroup) }
+        };
+        sanitizedForm.initial_package = initPt + initGroup;
+        sanitizedForm.remaining_package = remPt + remGroup;
+      }
+      delete sanitizedForm.initial_pt;
+      delete sanitizedForm.remaining_pt;
+      delete sanitizedForm.initial_group;
+      delete sanitizedForm.remaining_group;
+      delete sanitizedForm.dualPackages;
+
+      const updatedNotes = serializeNotesAndMetadata(
+        parsedNotes.notes,
+        parsedNotes.trialMeta,
+        parsedNotes.sessionNotes,
+        clientAddress,
+        parsedNotes.workoutLogs,
+        parsedNotes.clientSecurity,
+        updatedDualPackages,
+        parsedNotes.coachFeedback,
+        parsedNotes.portalLinkSentAt
+      );
       sanitizedForm.notes = updatedNotes;
 
       const { error } = await supabase.from('clients').update(sanitizedForm).eq('id', selectedClient.id);
@@ -4993,17 +5061,37 @@ export default function Dashboard({ session }) {
       let updatedClient = { ...client };
       if (!client.unlimited) {
         const creditCost = getClassCreditCost(selectedSession.title);
-        const newRemaining = Math.max(0, (client.remaining_package || 0) - creditCost);
-        const newUsed = (client.used_sessions || 0) + creditCost;
+        const meta = parseNotesAndMetadata(client.notes || '');
+        let newRemaining = Math.max(0, (client.remaining_package || 0) - creditCost);
+        let newUsed = (client.used_sessions || 0) + creditCost;
+        let updatedNotes = client.notes || '';
+
+        if (meta.dualPackages) {
+          const isPtSession = (selectedSession.type === '1-on-1' || (selectedSession.title || '').toLowerCase().includes('pt') || (selectedSession.title || '').toLowerCase().includes('personal'));
+          const dp = { ...meta.dualPackages };
+          if (isPtSession && dp.pt) {
+            dp.pt.remaining = Math.max(0, (dp.pt.remaining || 0) - creditCost);
+            dp.pt.used = (dp.pt.used || 0) + creditCost;
+          } else if (dp.group) {
+            dp.group.remaining = Math.max(0, (dp.group.remaining || 0) - creditCost);
+            dp.group.used = (dp.group.used || 0) + creditCost;
+          }
+          newRemaining = (dp.pt?.remaining || 0) + (dp.group?.remaining || 0);
+          updatedNotes = serializeNotesAndMetadata(
+            meta.notes, meta.trialMeta, meta.sessionNotes, meta.address, meta.workoutLogs,
+            meta.clientSecurity, dp, meta.coachFeedback, meta.portalLinkSentAt
+          );
+        }
 
         const { error: clientErr } = await supabase.from('clients')
-          .update({ remaining_package: newRemaining, used_sessions: newUsed })
+          .update({ remaining_package: newRemaining, used_sessions: newUsed, notes: updatedNotes })
           .eq('id', clientId);
 
         if (clientErr) console.error("Error updating client sessions remaining:", clientErr);
 
         updatedClient.remaining_package = newRemaining;
         updatedClient.used_sessions = newUsed;
+        updatedClient.notes = updatedNotes;
 
         setClients(prev => prev.map(c => c.id === clientId ? updatedClient : c));
       }
@@ -5056,12 +5144,31 @@ export default function Dashboard({ session }) {
 
       const client = clients.find(c => c.id === clientId);
       if (client && !client.unlimited) {
-        const creditCost = getClassCreditCost(selectedSession.title);
-        const newRemaining = (client.remaining_package || 0) + creditCost;
-        const newUsed = Math.max(0, (client.used_sessions || 0) - creditCost);
+        const creditCost = getClassCreditCost(selectedSession?.title || '');
+        const meta = parseNotesAndMetadata(client.notes || '');
+        let newRemaining = (client.remaining_package || 0) + creditCost;
+        let newUsed = Math.max(0, (client.used_sessions || 0) - creditCost);
+        let updatedNotes = client.notes || '';
+
+        if (meta.dualPackages) {
+          const isPtSession = (selectedSession?.type === '1-on-1' || (selectedSession?.title || '').toLowerCase().includes('pt') || (selectedSession?.title || '').toLowerCase().includes('personal'));
+          const dp = { ...meta.dualPackages };
+          if (isPtSession && dp.pt) {
+            dp.pt.remaining = (dp.pt.remaining || 0) + creditCost;
+            dp.pt.used = Math.max(0, (dp.pt.used || 0) - creditCost);
+          } else if (dp.group) {
+            dp.group.remaining = (dp.group.remaining || 0) + creditCost;
+            dp.group.used = Math.max(0, (dp.group.used || 0) - creditCost);
+          }
+          newRemaining = (dp.pt?.remaining || 0) + (dp.group?.remaining || 0);
+          updatedNotes = serializeNotesAndMetadata(
+            meta.notes, meta.trialMeta, meta.sessionNotes, meta.address, meta.workoutLogs,
+            meta.clientSecurity, dp, meta.coachFeedback, meta.portalLinkSentAt
+          );
+        }
 
         const { error: clientErr } = await supabase.from('clients')
-          .update({ remaining_package: newRemaining, used_sessions: newUsed })
+          .update({ remaining_package: newRemaining, used_sessions: newUsed, notes: updatedNotes })
           .eq('id', clientId);
 
         if (clientErr) console.error("Error refunding client session:", clientErr);
@@ -5069,7 +5176,8 @@ export default function Dashboard({ session }) {
         const updatedClient = {
           ...client,
           remaining_package: newRemaining,
-          used_sessions: newUsed
+          used_sessions: newUsed,
+          notes: updatedNotes
         };
 
         setClients(prev => prev.map(c => c.id === clientId ? updatedClient : c));
@@ -6446,6 +6554,7 @@ export default function Dashboard({ session }) {
             <NavItem icon={<BarChart2 size={28} />} label="Analytics" isActive={activePage === 'Analytics'} onClick={() => handleNavigateToPage('Analytics')} />
             <NavItem icon={<Package size={28} />} label="Packages" isActive={activePage === 'Packages'} onClick={() => setActivePage('Packages')} />
             <NavItem icon={<Monitor size={28} />} label="Class Mode" isActive={activePage === 'ClassMode'} onClick={() => setActivePage('ClassMode')} />
+            <NavItem icon={<QrCode size={28} />} label="QR Check-In" isActive={false} onClick={() => setShowStudioQrModal(true)} />
           </nav>
 
           <div className="px-4 pb-6 space-y-1 mt-6">
@@ -7763,6 +7872,9 @@ export default function Dashboard({ session }) {
                         <option value="expire">Earliest to Expire</option>
                         <option value="sessions">Most Sessions</option>
                       </select>
+                      <button onClick={() => setShowBroadcastModal(true)} title="Broadcast BKYD Links" className="bg-[#0B4550] text-[#E6FF2B] w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-md shrink-0">
+                        <MessageSquare size={20} />
+                      </button>
                       <button onClick={() => setShowAddModal(true)} className="bg-[#0B4550] text-[#E6FF2B] w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-md shrink-0">
                         <Plus size={20} strokeWidth={3} />
                       </button>
@@ -7806,6 +7918,14 @@ export default function Dashboard({ session }) {
                       >
                         <Download size={20} className={isArchiveMode ? "" : "opacity-70"} />
                         {isArchiveMode ? 'Exit Archive' : 'View Archive'}
+                      </button>
+                      <button
+                        onClick={() => setShowBroadcastModal(true)}
+                        className="bg-[#0B4550] text-[#E6FF2B] px-4 md:px-5 py-3 rounded-xl font-bold text-sm flex items-center gap-2 hover:brightness-110 transition-all shadow-sm cursor-pointer"
+                        title="Broadcast BKYD Portal Links via WhatsApp"
+                      >
+                        <MessageSquare size={18} />
+                        Broadcast BKYD Links
                       </button>
                       <button onClick={() => setShowAddModal(true)} className="bg-[#E6FF2B] text-[#0B4550] px-4 md:px-6 py-3 rounded-xl font-medium text-lg flex items-center gap-2 hover:brightness-95 transition-all shadow-sm">
                         <Plus size={24} />
@@ -8235,16 +8355,107 @@ export default function Dashboard({ session }) {
                         </div>
                       </div>
 
-                      <div className="bg-[#0B4550] rounded-3xl p-4 md:p-6 shadow-md">
-                        <h3 className="text-white font-medium text-xl mb-2">Personal Portal</h3>
-                        <p className="text-white/70 text-sm font-medium mb-4">Share this link for {selectedClient.name} to view their progress.</p>
-                        <div className="flex bg-white/10 rounded-xl p-2 border border-white/20">
-                          <input type="text" readOnly value={`${window.location.origin}/client/${selectedClient.id}`} className="bg-transparent text-white w-full px-2 outline-none font-medium text-sm" />
-                          <button onClick={handleCopyLink} className="bg-[#E6FF2B] text-[#0B4550] p-2 rounded-lg hover:brightness-95 transition-all flex items-center justify-center shrink-0 w-10 h-10">
-                            {copiedLink ? <Check size={20} /> : <Copy size={20} />}
-                          </button>
-                        </div>
-                      </div>
+                      {(() => {
+                        const clientMeta = parseNotesAndMetadata(selectedClient.notes);
+                        return (
+                          <>
+                            {clientMeta?.dualPackages && (
+                              <div className="bg-white rounded-3xl p-5 border border-gray-150 shadow-sm space-y-3">
+                                <h4 className="font-bold text-[#0B4550] text-sm uppercase tracking-wider mb-2">Dual Packages (PT + Group)</h4>
+                                <div className="bg-[#F9F7F2] rounded-2xl p-3 border border-gray-100">
+                                  <div className="flex justify-between items-center mb-1">
+                                    <span className="text-xs font-black uppercase text-[#0B4550] flex items-center gap-1.5">
+                                      <span>🥊</span> PT Sessions
+                                    </span>
+                                    <span className="text-sm font-black text-[#0B4550]">
+                                      {clientMeta.dualPackages.pt?.remaining ?? 0} <span className="text-xs text-gray-400 font-semibold">/ {clientMeta.dualPackages.pt?.initial ?? 0} left</span>
+                                    </span>
+                                  </div>
+                                  <div className="w-full h-2 bg-gray-200 rounded-full overflow-hidden">
+                                    <div
+                                      className="h-full bg-[#0B4550]"
+                                      style={{ width: `${Math.min(100, Math.max(0, (((clientMeta.dualPackages.pt?.used ?? 0) / (clientMeta.dualPackages.pt?.initial || 1))) * 100))}%` }}
+                                    ></div>
+                                  </div>
+                                </div>
+
+                                <div className="bg-[#F9F7F2] rounded-2xl p-3 border border-gray-100">
+                                  <div className="flex justify-between items-center mb-1">
+                                    <span className="text-xs font-black uppercase text-[#0B4550] flex items-center gap-1.5">
+                                      <span>👥</span> Group Classes
+                                    </span>
+                                    <span className="text-sm font-black text-[#0B4550]">
+                                      {clientMeta.dualPackages.group?.remaining ?? 0} <span className="text-xs text-gray-400 font-semibold">/ {clientMeta.dualPackages.group?.initial ?? 0} left</span>
+                                    </span>
+                                  </div>
+                                  <div className="w-full h-2 bg-gray-200 rounded-full overflow-hidden">
+                                    <div
+                                      className="h-full bg-[#E6FF2B]"
+                                      style={{ width: `${Math.min(100, Math.max(0, (((clientMeta.dualPackages.group?.used ?? 0) / (clientMeta.dualPackages.group?.initial || 1))) * 100))}%` }}
+                                    ></div>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="bg-[#0B4550] rounded-3xl p-5 md:p-6 shadow-md text-white">
+                              <div className="flex justify-between items-start mb-2">
+                                <h3 className="text-white font-medium text-xl">Personal Portal (BKYD)</h3>
+                                <span className="bg-[#E6FF2B] text-[#0B4550] text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full">
+                                  Member View
+                                </span>
+                              </div>
+                              <p className="text-white/70 text-xs font-medium mb-3">Share this link for {selectedClient.name} to view sessions & book classes.</p>
+                              
+                              <div className="flex bg-white/10 rounded-xl p-2 border border-white/20 mb-3">
+                                <input type="text" readOnly value={`${window.location.origin}/client/${selectedClient.id}`} className="bg-transparent text-white w-full px-2 outline-none font-medium text-xs" />
+                                <button onClick={handleCopyLink} className="bg-[#E6FF2B] text-[#0B4550] p-2 rounded-lg hover:brightness-95 transition-all flex items-center justify-center shrink-0 w-8 h-8">
+                                  {copiedLink ? <Check size={16} /> : <Copy size={16} />}
+                                </button>
+                              </div>
+
+                              <div className="flex items-center gap-2 mb-4">
+                                <button
+                                  type="button"
+                                  onClick={() => openWhatsAppModal({ client: selectedClient, type: 'portal_invite' })}
+                                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#25D366] text-white font-bold text-xs hover:brightness-105 transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                                >
+                                  <MessageSquare size={14} /> Send Portal Link via WhatsApp
+                                </button>
+                              </div>
+
+                              <div className="pt-3 border-t border-white/10 flex justify-between items-center text-xs">
+                                <div>
+                                  <span className="text-white/60 block text-[10px] uppercase font-bold tracking-wider">Security PIN</span>
+                                  <span className="font-bold text-white">
+                                    {clientMeta?.clientSecurity?.pin ? `•••• (${clientMeta.clientSecurity.pin})` : 'Not set (will prompt on visit)'}
+                                  </span>
+                                </div>
+                                {clientMeta?.clientSecurity?.pin && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      if (window.confirm(`Reset security PIN for ${selectedClient.name}? They will be able to set a new PIN next time they visit.`)) {
+                                        const updatedNotes = serializeNotesAndMetadata(
+                                          clientMeta.notes, clientMeta.trialMeta, clientMeta.sessionNotes, clientMeta.address, clientMeta.workoutLogs,
+                                          { pin: '' }, clientMeta.dualPackages, clientMeta.coachFeedback, clientMeta.portalLinkSentAt
+                                        );
+                                        await supabase.from('clients').update({ notes: updatedNotes }).eq('id', selectedClient.id);
+                                        setSelectedClient({ ...selectedClient, notes: updatedNotes });
+                                        setClients(prev => prev.map(c => c.id === selectedClient.id ? { ...c, notes: updatedNotes } : c));
+                                        alert('PIN has been reset!');
+                                      }
+                                    }}
+                                    className="text-[11px] text-amber-300 hover:text-amber-200 font-bold underline cursor-pointer"
+                                  >
+                                    Reset PIN
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </>
+                        );
+                      })()}
 
                       {selectedClient.member_status === 'Trial' && (
                         <div className="bg-white rounded-3xl p-5 md:p-8 shadow-sm border border-gray-100 flex flex-col gap-4 md:gap-6 animate-in fade-in duration-300">
@@ -9213,6 +9424,13 @@ export default function Dashboard({ session }) {
                 })}
               </div>
               <div className="px-4 flex items-center gap-3">
+                <button 
+                  onClick={() => setShowStudioQrModal(true)} 
+                  className="bg-[#0B4550] text-[#E6FF2B] hover:brightness-110 px-4 py-3 rounded-xl font-bold text-sm flex items-center gap-2 transition-all shadow-xs cursor-pointer"
+                  title="Front-Desk QR Stand & Self Check-In"
+                >
+                  <QrCode size={18} /> Front-Desk QR
+                </button>
                 <button 
                   onClick={() => setShowCopyWeekModal(true)} 
                   className="bg-[#F9F7F2] text-[#0B4550] hover:bg-[#0B4550] hover:text-[#E6FF2B] px-4 py-3 rounded-xl font-bold text-sm flex items-center gap-2 border border-gray-200/60 transition-all shadow-xs"
@@ -11660,6 +11878,60 @@ export default function Dashboard({ session }) {
                   </select>
                 </div>
               </div>
+
+              {newClientData.client_type === 'Group & PT' && (
+                <div className="bg-[#F9F7F2] p-4 rounded-2xl border border-gray-150 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-black text-[#0B4550] uppercase tracking-wider">Separate Dual Counters (PT + Group)</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                      <label className="text-[10px] font-bold text-[#898A8D] uppercase tracking-wider block mb-1">PT Initial</label>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="e.g. 10"
+                        value={newClientData.initial_pt || ''}
+                        onChange={e => setNewClientData({ ...newClientData, initial_pt: e.target.value })}
+                        className="w-full bg-white border border-gray-150 rounded-xl py-2 px-3 text-sm font-bold text-[#0B4550] outline-none focus:border-[#E6FF2B]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-[#898A8D] uppercase tracking-wider block mb-1">PT Remaining</label>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="e.g. 10"
+                        value={newClientData.remaining_pt || ''}
+                        onChange={e => setNewClientData({ ...newClientData, remaining_pt: e.target.value })}
+                        className="w-full bg-white border border-gray-150 rounded-xl py-2 px-3 text-sm font-bold text-[#0B4550] outline-none focus:border-[#E6FF2B]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-[#898A8D] uppercase tracking-wider block mb-1">Group Initial</label>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="e.g. 20"
+                        value={newClientData.initial_group || ''}
+                        onChange={e => setNewClientData({ ...newClientData, initial_group: e.target.value })}
+                        className="w-full bg-white border border-gray-150 rounded-xl py-2 px-3 text-sm font-bold text-[#0B4550] outline-none focus:border-[#E6FF2B]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-[#898A8D] uppercase tracking-wider block mb-1">Group Remaining</label>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="e.g. 20"
+                        value={newClientData.remaining_group || ''}
+                        onChange={e => setNewClientData({ ...newClientData, remaining_group: e.target.value })}
+                        className="w-full bg-white border border-gray-150 rounded-xl py-2 px-3 text-sm font-bold text-[#0B4550] outline-none focus:border-[#E6FF2B]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-6">
                 <div>
@@ -14276,6 +14548,21 @@ export default function Dashboard({ session }) {
         data={whatsAppModalConfig.data}
         customTemplates={customWhatsAppTemplates}
         settings={settingsForm}
+      />
+
+      {/* --- STUDIO FRONT-DESK QR STAND MODAL --- */}
+      <StudioQRModal
+        isOpen={showStudioQrModal}
+        onClose={() => setShowStudioQrModal(false)}
+      />
+
+      {/* --- RAPID PORTAL LINK BROADCAST HUB --- */}
+      <PortalBroadcastModal
+        isOpen={showBroadcastModal}
+        onClose={() => setShowBroadcastModal(false)}
+        clients={clients}
+        userProfile={settingsForm}
+        onBroadcastSent={fetchClients}
       />
 
       {showMobileRosterDrawer && renderMobileRosterDrawer()}

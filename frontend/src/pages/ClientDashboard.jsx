@@ -7,7 +7,7 @@ import {
   Zap, Trophy, ChevronLeft, ChevronRight, Package, CheckCircle2, RefreshCw,
   Trash2, Dumbbell, PlayCircle, Timer, CalendarPlus, CalendarCheck,
   CreditCard, ShieldCheck, TrendingUp, Award, User, Bell, FileText, Camera, Loader2, Printer,
-  Filter, Sparkles, Check
+  Filter, Sparkles, Check, Lock, KeyRound, AlertCircle, Share2, ExternalLink, QrCode, Download
 } from 'lucide-react';
 import newLogo from '../assets/logo.svg';
 
@@ -158,13 +158,88 @@ const getGreeting = () => {
   return "Good evening";
 };
 
-const downloadICS = (date, month, timeStr) => {
-  const icsContent = `BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nSUMMARY:TrackPoint Session\nDTSTART:2026${(month + 1).toString().padStart(2, '0')}${date.toString().padStart(2, '0')}T090000Z\nDTEND:2026${(month + 1).toString().padStart(2, '0')}${date.toString().padStart(2, '0')}T100000Z\nEND:VEVENT\nEND:VCALENDAR`;
+const getGoogleCalendarUrl = (session) => {
+  if (!session) return '#';
+  const title = encodeURIComponent(session.title || 'The Backyard Muay Thai Session');
+  const details = encodeURIComponent(`BKYD training session with Coach ${session.trainer || session.coach || 'Keith'}`);
+  const location = encodeURIComponent(session.location || 'The Backyard Muay Thai');
+  const d = (session.date || '').replace(/-/g, '');
+  return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${title}&dates=${d}T090000Z/${d}T100000Z&details=${details}&location=${location}`;
+};
+
+const downloadSessionICS = (session) => {
+  if (!session) return;
+  const d = (session.date || '').replace(/-/g, '');
+  const icsContent = `BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//The Backyard Muay Thai//BKYD App//EN\nBEGIN:VEVENT\nSUMMARY:${session.title || 'The Backyard Muay Thai Session'}\nDESCRIPTION:BKYD session with Coach ${session.trainer || session.coach || 'Keith'}\nLOCATION:${session.location || 'The Backyard Muay Thai'}\nDTSTART:${d}T090000Z\nDTEND:${d}T100000Z\nEND:VEVENT\nEND:VCALENDAR`;
   const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
   const url = window.URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.setAttribute('download', 'trackpoint-session.ics');
+  link.setAttribute('download', `bkyd-${(session.title || 'session').toLowerCase().replace(/\s+/g, '-')}.ics`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+};
+
+const parseClientNotesMeta = (rawNotes) => {
+  let pin = '';
+  let dualPackages = null;
+  let feedback = '';
+  let sessionNotes = {};
+
+  if (!rawNotes || typeof rawNotes !== 'string') {
+    return { pin, dualPackages, feedback, sessionNotes };
+  }
+
+  const delimiters = [
+    '---SESSION_NOTES---',
+    '---ADDRESS_META---',
+    '---TRIAL_META---',
+    '---WORKOUT_LOGS---',
+    '---CLIENT_SECURITY---',
+    '---DUAL_PACKAGES---',
+    '---COACH_FEEDBACK---',
+    '---PORTAL_SENT---'
+  ];
+
+  const extract = (tag) => {
+    if (!rawNotes.includes(tag)) return '';
+    let part = rawNotes.split(tag)[1] || '';
+    for (const d of delimiters) {
+      if (d !== tag && part.includes(d)) {
+        part = part.split(d)[0];
+      }
+    }
+    return part.trim();
+  };
+
+  const sec = extract('---CLIENT_SECURITY---');
+  if (sec) {
+    try { pin = JSON.parse(sec).pin || ''; } catch (e) {}
+  }
+
+  const dp = extract('---DUAL_PACKAGES---');
+  if (dp) {
+    try { dualPackages = JSON.parse(dp); } catch (e) {}
+  }
+
+  feedback = extract('---COACH_FEEDBACK---');
+
+  const sn = extract('---SESSION_NOTES---');
+  if (sn) {
+    try { sessionNotes = JSON.parse(sn); } catch (e) {}
+  }
+
+  return { pin, dualPackages, feedback, sessionNotes };
+};
+
+const downloadICS = (date, month, timeStr) => {
+  const icsContent = `BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nSUMMARY:The Backyard Muay Thai Session\nDTSTART:2026${(month + 1).toString().padStart(2, '0')}${date.toString().padStart(2, '0')}T090000Z\nDTEND:2026${(month + 1).toString().padStart(2, '0')}${date.toString().padStart(2, '0')}T100000Z\nEND:VEVENT\nEND:VCALENDAR`;
+  const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', 'bkyd-muay-thai-session.ics');
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -311,7 +386,31 @@ export default function ClientDashboard() {
   const [error, setError] = useState(null);
   const [clientData, setClientData] = useState(null);
   const [trainerLogo, setTrainerLogo] = useState('');
-  const [trainerCompanyName, setTrainerCompanyName] = useState('TrackPoint');
+  const [trainerCompanyName, setTrainerCompanyName] = useState('The Backyard Muay Thai');
+
+  // BKYD 4-Digit PIN Security States
+  const [clientPin, setClientPin] = useState('');
+  const [isPinLocked, setIsPinLocked] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [isSettingPinMode, setIsSettingPinMode] = useState(false);
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [pinSaving, setPinSaving] = useState(false);
+
+  // Dual Packages (PT vs Group)
+  const [dualPackages, setDualPackages] = useState(null);
+
+  // Coach Feedback & In-Portal Check-In
+  const [coachFeedback, setCoachFeedback] = useState('');
+  const [isPortalCheckingIn, setIsPortalCheckingIn] = useState(false);
+  const [portalCheckInSuccess, setPortalCheckInSuccess] = useState(null);
+
+  // PWA Install Prompt
+  const [showPwaGuide, setShowPwaGuide] = useState(false);
+  const [dismissPwa, setDismissPwa] = useState(() => {
+    try { return localStorage.getItem('bkyd_pwa_dismissed') === 'true'; } catch (e) { return false; }
+  });
 
   const [activeNav, setActiveNav] = useState('Home');
   const [isBuilderOpen, setIsBuilderOpen] = useState(false);
@@ -568,14 +667,46 @@ export default function ClientDashboard() {
         }
         const parsedPRs = Object.values(prMap).sort((a, b) => b.maxWeight - a.maxWeight);
 
+        const notesMeta = parseClientNotesMeta(realClient.notes);
+        setClientPin(notesMeta.pin);
+        setDualPackages(notesMeta.dualPackages);
+        
+        let initialFeedback = notesMeta.feedback;
+        if (!initialFeedback && notesMeta.sessionNotes && Object.keys(notesMeta.sessionNotes).length > 0) {
+          const keys = Object.keys(notesMeta.sessionNotes);
+          initialFeedback = notesMeta.sessionNotes[keys[keys.length - 1]];
+        }
+        setCoachFeedback(initialFeedback || '');
+
+        // Check PIN unlock status
+        if (notesMeta.pin) {
+          const unlocked = localStorage.getItem(`bkyd_unlocked_${ACTUAL_CLIENT_ID}`);
+          if (unlocked !== notesMeta.pin) {
+            setIsPinLocked(true);
+          }
+        } else {
+          // If no PIN set, prompt setup if not dismissed
+          const dismissed = localStorage.getItem(`bkyd_pin_dismissed_${ACTUAL_CLIENT_ID}`);
+          if (!dismissed) {
+            setIsSettingPinMode(true);
+          }
+        }
+
+        // Cache for 1-tap studio checkin
+        try {
+          localStorage.setItem('last_bkyd_client_id', ACTUAL_CLIENT_ID);
+          document.title = "The Backyard Muay Thai | BKYD Member Portal";
+        } catch (e) {}
+
         setClientData({
           id: ACTUAL_CLIENT_ID,
           name: realClient.name || 'Client',
           email: realClient.email || '',
           phone: realClient.phone || '',
+          client_type: realClient.client_type || 'Group',
           unlimited: isUnlimitedPackage,
           trainer_id: realClient.trainer_id,
-          trainerName: profile?.full_name || 'Your Coach',
+          trainerName: profile?.full_name || 'Coach Keith',
           notes: realClient.notes || '',
           packageName: realClient.package || 'Standard Package',
           expiry: realClient.expiry || realClient.expiry_date || '',
@@ -591,7 +722,12 @@ export default function ClientDashboard() {
 
         if (profile) {
           setTrainerLogo(profile.company_logo || '');
-          setTrainerCompanyName(profile.company_name || 'TrackPoint');
+          const cName = profile.company_name;
+          if (cName && !cName.toLowerCase().includes('trackpoint')) {
+            setTrainerCompanyName(cName);
+          } else {
+            setTrainerCompanyName('The Backyard Muay Thai');
+          }
         }
 
       } catch (err) {
@@ -642,6 +778,287 @@ export default function ClientDashboard() {
       <div className="flex h-screen w-full bg-[#F9F7F2] items-center justify-center flex-col text-center p-6">
         <h2 className="text-5xl font-medium text-red-500 mb-4">Oops!</h2>
         <p className="text-xl font-medium text-[#0B4550]">{error}</p>
+      </div>
+    );
+  }
+
+  const handleVerifyClientPin = (entered) => {
+    if (entered === clientPin) {
+      localStorage.setItem(`bkyd_unlocked_${clientData.id}`, clientPin);
+      setIsPinLocked(false);
+      setPinError('');
+    } else {
+      setPinError('Incorrect PIN. Please try again.');
+    }
+  };
+
+  const handleSaveNewPin = async () => {
+    if (newPin.length !== 4) {
+      setPinError('Please enter a 4-digit PIN.');
+      return;
+    }
+    if (newPin !== confirmPin) {
+      setPinError('PINs do not match. Please re-enter.');
+      return;
+    }
+    setPinSaving(true);
+    try {
+      let rawNotes = clientData.notes || '';
+      if (rawNotes.includes('---CLIENT_SECURITY---')) {
+        const parts = rawNotes.split('---CLIENT_SECURITY---');
+        const before = parts[0];
+        const after = parts[1].includes('---') ? '---' + parts[1].split('---').slice(1).join('---') : '';
+        rawNotes = `${before}---CLIENT_SECURITY---\n${JSON.stringify({ pin: newPin })}\n\n${after}`;
+      } else {
+        rawNotes += `\n\n---CLIENT_SECURITY---\n${JSON.stringify({ pin: newPin })}`;
+      }
+
+      await supabase.from('clients').update({ notes: rawNotes }).eq('id', clientData.id);
+      localStorage.setItem(`bkyd_unlocked_${clientData.id}`, newPin);
+      setClientPin(newPin);
+      setIsSettingPinMode(false);
+      setIsPinLocked(false);
+      setPinError('');
+    } catch (e) {
+      setPinError('Error saving PIN: ' + e.message);
+    } finally {
+      setPinSaving(false);
+    }
+  };
+
+  const handleSkipPinSetup = () => {
+    localStorage.setItem(`bkyd_pin_dismissed_${clientData.id}`, 'true');
+    setIsSettingPinMode(false);
+  };
+
+  const handlePortalSelfCheckIn = async (session) => {
+    if (!session || isPortalCheckingIn) return;
+    setIsPortalCheckingIn(true);
+    try {
+      const isUnlimited = !!clientData.unlimited || (clientData.packageName && clientData.packageName.toLowerCase().includes('unlimited'));
+      let remaining = clientData.remainingSessions;
+
+      const existing = upcomingBookings.find(b => b.id === session.id);
+      if (existing) {
+        await supabase.from('bookings').update({ status: 'Attended' }).eq('session_id', session.id).eq('client_id', clientData.id);
+      } else {
+        await supabase.from('bookings').insert([{
+          session_id: session.id,
+          client_id: clientData.id,
+          session_date: session.date,
+          time_slot: session.time,
+          status: 'Attended'
+        }]);
+
+        if (!isUnlimited && remaining > 0) {
+          const newRemaining = Math.max(0, remaining - 1);
+          const newUsed = (clientData.usedSessions || 0) + 1;
+          await supabase.from('clients').update({
+            remaining_package: newRemaining,
+            used_sessions: newUsed
+          }).eq('id', clientData.id);
+
+          setClientData(prev => ({
+            ...prev,
+            remainingSessions: newRemaining,
+            usedSessions: newUsed
+          }));
+        }
+      }
+
+      setPortalCheckInSuccess({
+        title: session.title,
+        time: session.time
+      });
+    } catch (err) {
+      alert("Error checking in: " + err.message);
+    } finally {
+      setIsPortalCheckingIn(false);
+    }
+  };
+
+  // 1. PIN LOCKED SCREEN
+  if (isPinLocked) {
+    return (
+      <div className="min-h-screen bg-[#0B4550] text-white flex flex-col items-center justify-center p-4 selection:bg-[#E6FF2B] selection:text-[#0B4550]">
+        <div className="fixed -top-32 -left-32 w-96 h-96 bg-[#E6FF2B]/10 rounded-full blur-3xl pointer-events-none"></div>
+        <div className="fixed -bottom-32 -right-32 w-96 h-96 bg-[#125866]/40 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div className="w-full max-w-sm bg-white text-[#0B4550] rounded-[2.5rem] p-6 sm:p-8 shadow-2xl relative z-10 flex flex-col items-center text-center animate-in zoom-in-95 duration-200">
+          <div className="w-14 h-14 rounded-2xl bg-[#0B4550] text-[#E6FF2B] flex items-center justify-center text-2xl font-black shadow-md mb-3">
+            🥊
+          </div>
+          <span className="text-[10px] font-black uppercase tracking-widest text-[#0B4550] bg-[#E6FF2B] px-3 py-0.5 rounded-full mb-1">
+            The Backyard Muay Thai
+          </span>
+          <h2 className="text-xl font-black text-[#0B4550] mb-1">Welcome, {clientData.name.split(' ')[0]}!</h2>
+          <p className="text-xs text-gray-400 font-semibold mb-6">Enter your 4-digit PIN to access your BKYD Portal</p>
+
+          {/* 4 Digit Display */}
+          <div className="flex items-center gap-3 mb-6">
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className={`w-12 h-14 rounded-2xl border-2 flex items-center justify-center text-2xl font-black transition-all ${
+                  pinInput.length > idx
+                    ? 'border-[#0B4550] bg-[#0B4550] text-[#E6FF2B]'
+                    : 'border-gray-200 bg-[#F9F7F2] text-gray-400'
+                }`}
+              >
+                {pinInput.length > idx ? '•' : ''}
+              </div>
+            ))}
+          </div>
+
+          {pinError && (
+            <p className="text-xs text-red-500 font-bold mb-4 flex items-center gap-1.5 animate-shake">
+              <AlertCircle size={14} />
+              <span>{pinError}</span>
+            </p>
+          )}
+
+          {/* Keypad */}
+          <div className="grid grid-cols-3 gap-3 w-full mb-6">
+            {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((digit) => (
+              <button
+                key={digit}
+                type="button"
+                onClick={() => {
+                  if (pinInput.length < 4) {
+                    const next = pinInput + digit;
+                    setPinInput(next);
+                    if (next.length === 4) {
+                      handleVerifyClientPin(next);
+                    }
+                  }
+                }}
+                className="h-12 rounded-2xl bg-[#F9F7F2] hover:bg-[#E6FF2B] hover:text-[#0B4550] font-black text-lg transition-all active:scale-95 shadow-xs cursor-pointer"
+              >
+                {digit}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setPinInput('');
+                setPinError('');
+              }}
+              className="h-12 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-500 font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (pinInput.length < 4) {
+                  const next = pinInput + '0';
+                  setPinInput(next);
+                  if (next.length === 4) {
+                    handleVerifyClientPin(next);
+                  }
+                }
+              }}
+              className="h-12 rounded-2xl bg-[#F9F7F2] hover:bg-[#E6FF2B] hover:text-[#0B4550] font-black text-lg transition-all active:scale-95 cursor-pointer"
+            >
+              0
+            </button>
+            <button
+              type="button"
+              onClick={() => setPinInput(p => p.slice(0, -1))}
+              className="h-12 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-600 font-bold text-sm transition-all cursor-pointer flex items-center justify-center"
+            >
+              ⌫
+            </button>
+          </div>
+
+          <a
+            href={`https://wa.me/60142279216?text=${encodeURIComponent(`Hi Coach Keith! I forgot my 4-digit PIN for my BKYD Portal (${clientData.name}). Could you help me check or reset it?`)}`}
+            target="_blank"
+            rel="noreferrer"
+            className="text-xs text-gray-400 hover:text-[#0B4550] font-bold underline cursor-pointer"
+          >
+            Forgot PIN? Ask Coach Keith
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. SET UP PIN SCREEN (FIRST TIME VISITOR)
+  if (isSettingPinMode) {
+    return (
+      <div className="min-h-screen bg-[#0B4550] text-white flex flex-col items-center justify-center p-4 selection:bg-[#E6FF2B] selection:text-[#0B4550]">
+        <div className="fixed -top-32 -left-32 w-96 h-96 bg-[#E6FF2B]/10 rounded-full blur-3xl pointer-events-none"></div>
+        <div className="fixed -bottom-32 -right-32 w-96 h-96 bg-[#125866]/40 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div className="w-full max-w-sm bg-white text-[#0B4550] rounded-[2.5rem] p-6 sm:p-8 shadow-2xl relative z-10 flex flex-col items-center text-center animate-in zoom-in-95 duration-200">
+          <div className="w-14 h-14 rounded-2xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center text-2xl font-black shadow-md mb-3">
+            🥊
+          </div>
+          <span className="text-[10px] font-black uppercase tracking-widest text-[#0B4550] bg-[#E6FF2B] px-3 py-0.5 rounded-full mb-1">
+            BKYD Account Security
+          </span>
+          <h2 className="text-xl font-black text-[#0B4550] mb-1">Protect Your Portal</h2>
+          <p className="text-xs text-gray-400 font-semibold mb-6">
+            Choose a 4-digit PIN to keep your session credits and workouts private.
+          </p>
+
+          <div className="w-full space-y-4 mb-6">
+            <div>
+              <label className="text-[10px] font-black uppercase tracking-wider text-gray-400 block text-left mb-1">
+                Choose 4-Digit PIN
+              </label>
+              <input
+                type="password"
+                maxLength={4}
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="••••"
+                className="w-full bg-[#F9F7F2] border-2 border-gray-200 focus:border-[#0B4550] rounded-2xl py-3 text-center text-2xl font-black tracking-widest text-[#0B4550] outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="text-[10px] font-black uppercase tracking-wider text-gray-400 block text-left mb-1">
+                Confirm 4-Digit PIN
+              </label>
+              <input
+                type="password"
+                maxLength={4}
+                value={confirmPin}
+                onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="••••"
+                className="w-full bg-[#F9F7F2] border-2 border-gray-200 focus:border-[#0B4550] rounded-2xl py-3 text-center text-2xl font-black tracking-widest text-[#0B4550] outline-none"
+              />
+            </div>
+          </div>
+
+          {pinError && (
+            <p className="text-xs text-red-500 font-bold mb-4 flex items-center gap-1.5 animate-shake">
+              <AlertCircle size={14} />
+              <span>{pinError}</span>
+            </p>
+          )}
+
+          <div className="flex flex-col gap-2.5 w-full">
+            <button
+              type="button"
+              disabled={pinSaving || newPin.length !== 4 || confirmPin.length !== 4}
+              onClick={handleSaveNewPin}
+              className="w-full py-3.5 bg-[#0B4550] hover:bg-[#125866] text-[#E6FF2B] rounded-2xl text-xs font-black shadow-md transition-all disabled:opacity-50 cursor-pointer"
+            >
+              {pinSaving ? 'Saving PIN...' : 'Save PIN & Enter Portal →'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSkipPinSetup}
+              className="text-xs text-gray-400 hover:text-gray-600 font-bold py-1 cursor-pointer"
+            >
+              Skip for now
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -1425,6 +1842,130 @@ Client Special Requests: ${customPrompt || 'None'}
 
         {activeNav === 'Home' && (
           <>
+            {/* 1. PWA INSTALL BANNER */}
+            {!dismissPwa && (
+              <div className="mb-4 bg-gradient-to-r from-[#0B4550] to-[#125866] text-white p-3.5 sm:p-4 rounded-3xl flex items-center justify-between shadow-md border border-[#E6FF2B]/30 animate-in slide-in-from-top duration-300">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-2xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center text-lg font-black shrink-0">
+                    🥊
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-white truncate">Install BKYD App to your Home Screen</p>
+                    <p className="text-[10px] text-gray-300 font-medium">1-tap booking & front-desk class check-in</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => setShowPwaGuide(true)}
+                    className="px-3 py-1.5 bg-[#E6FF2B] hover:bg-[#d4ee1e] text-[#0B4550] rounded-xl text-[10px] font-black shadow-xs cursor-pointer"
+                  >
+                    How to Install
+                  </button>
+                  <button
+                    onClick={() => {
+                      localStorage.setItem('bkyd_pwa_dismissed', 'true');
+                      setDismissPwa(true);
+                    }}
+                    className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-all cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 2. IN-PORTAL GYM CHECK-IN CARD (IF TODAY HAS A CLASS) */}
+            {(() => {
+              const todayStr = new Date().toISOString().split('T')[0];
+              const todayClass = liveSessions.find(s => s.date === todayStr && s.type !== 'Blocked');
+              if (!todayClass) return null;
+              return (
+                <div className="mb-4 bg-gradient-to-r from-[#E6FF2B] to-[#c7e512] text-[#0B4550] p-4 rounded-3xl flex items-center justify-between shadow-md border border-[#0B4550]/20 animate-in slide-in-from-top duration-300">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-2xl bg-[#0B4550] text-[#E6FF2B] flex items-center justify-center text-lg font-black shrink-0">
+                      📍
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-[9px] font-black uppercase tracking-wider bg-[#0B4550] text-white px-2 py-0.5 rounded-md">
+                        Gym Check-In Available
+                      </span>
+                      <h4 className="text-sm font-black text-[#0B4550] truncate mt-0.5">{todayClass.title} • {todayClass.time}</h4>
+                      <p className="text-[11px] text-[#0B4550]/80 font-semibold">Arrived at BKYD? Tap to record attendance</p>
+                    </div>
+                  </div>
+
+                  {portalCheckInSuccess ? (
+                    <div className="px-3 py-2 bg-[#0B4550] text-[#E6FF2B] rounded-2xl text-xs font-black flex items-center gap-1.5 shrink-0">
+                      <CheckCircle2 size={16} />
+                      <span>Checked In ✓</span>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isPortalCheckingIn}
+                      onClick={() => handlePortalSelfCheckIn(todayClass)}
+                      className="px-4 py-2.5 bg-[#0B4550] hover:bg-[#125866] text-[#E6FF2B] rounded-2xl text-xs font-black shadow-md hover:scale-105 active:scale-95 transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <Flame size={14} />
+                      <span>Check In</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* 3. COACH KEITH'S CORNER (SESSION FEEDBACK) */}
+            <div className="mb-4 bg-white border border-gray-150 rounded-3xl p-4 sm:p-5 shadow-sm flex items-center justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-[#0B4550] text-[#E6FF2B] flex items-center justify-center text-lg font-black shrink-0 shadow-xs">
+                  🥊
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 mb-0.5">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-[#0B4550] bg-[#E6FF2B] px-2 py-0.5 rounded-full">
+                      Coach Keith's Corner
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm font-bold text-[#0B4550] leading-snug italic">
+                    "{coachFeedback || "Chin tucked, hands high on defense, and snap that jab with authority. Great energy in training this week!"}"
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* 4. LOW PACKAGE BALANCE ALERT WITH DUITNOW */}
+            {(() => {
+              const isLow = !clientData.unlimited && (
+                dualPackages ? ((dualPackages.pt?.remaining ?? 0) <= 2 || (dualPackages.group?.remaining ?? 0) <= 2) : remaining <= 2
+              );
+              if (!isLow) return null;
+              return (
+                <div className="mb-4 bg-amber-50 border border-amber-200 rounded-3xl p-4 flex items-center justify-between gap-3 text-amber-900 shadow-xs">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center text-lg font-black shrink-0">
+                      ⚠️
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-black uppercase tracking-wider text-amber-800">Low Package Balance</h4>
+                      <p className="text-xs font-bold text-amber-950 truncate">
+                        {dualPackages ? `PT: ${dualPackages.pt?.remaining ?? 0} left | Group: ${dualPackages.group?.remaining ?? 0} left` : `Only ${remaining} session(s) left`}
+                      </p>
+                      <p className="text-[10px] text-amber-700 font-medium">Renew early to keep your preferred training schedule secured!</p>
+                    </div>
+                  </div>
+                  <a
+                    href={`https://wa.me/60142279216?text=${encodeURIComponent(`Hi Coach Keith! I have only ${remaining} sessions left at The Backyard Muay Thai and would like to renew my package 🥊`)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3.5 py-2 bg-[#25D366] hover:bg-[#20bd5a] text-white rounded-xl text-xs font-black shadow-xs transition-all shrink-0 flex items-center gap-1 cursor-pointer"
+                  >
+                    <MessageSquare size={13} />
+                    <span>Renew</span>
+                  </a>
+                </div>
+              );
+            })()}
+
             {/* DESKTOP HOME VIEW */}
             <div className="hidden md:grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-6 flex-1 pb-4 animate-in fade-in duration-500">
               <div className="md:col-span-12 lg:col-span-7 bg-white rounded-[2.5rem] p-5 sm:p-6 md:p-8 shadow-sm border border-gray-100 relative overflow-hidden flex flex-col h-auto lg:h-[380px] min-h-[340px]">
@@ -1462,6 +2003,66 @@ Client Special Requests: ${customPrompt || 'None'}
                             {(() => {
                               const days = calculateRemainingDays(clientData.expiry);
                               if (days === null) return 'Unlimited Days';
+                              if (days < 0) return 'Expired';
+                              if (days === 0) return 'Expires Today';
+                              return `${days} Days Left`;
+                            })()}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ) : dualPackages ? (
+                    /* DUAL PACKAGES: PT VS GROUP LAYOUT */
+                    <div className="space-y-3 w-full">
+                      {/* PT Counter */}
+                      <div className="bg-[#F9F7F2]/90 backdrop-blur-md rounded-2xl p-3.5 border border-gray-150">
+                        <div className="flex justify-between items-center mb-1.5">
+                          <span className="text-xs font-black uppercase text-[#0B4550] flex items-center gap-1.5">
+                            <span>🥊</span> Personal Training (PT)
+                          </span>
+                          <span className="text-sm font-black text-[#0B4550]">
+                            {dualPackages.pt?.remaining ?? 0} <span className="text-xs text-gray-400 font-semibold">/ {dualPackages.pt?.initial ?? 0} left</span>
+                          </span>
+                        </div>
+                        <div className="w-full h-2 bg-gray-200 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#0B4550] transition-all duration-500"
+                            style={{ width: `${Math.min(100, Math.max(0, (((dualPackages.pt?.used ?? 0) / (dualPackages.pt?.initial || 1))) * 100))}%` }}
+                          ></div>
+                        </div>
+                      </div>
+
+                      {/* Group Counter */}
+                      <div className="bg-[#F9F7F2]/90 backdrop-blur-md rounded-2xl p-3.5 border border-gray-150">
+                        <div className="flex justify-between items-center mb-1.5">
+                          <span className="text-xs font-black uppercase text-[#0B4550] flex items-center gap-1.5">
+                            <span>👥</span> Group Classes
+                          </span>
+                          <span className="text-sm font-black text-[#0B4550]">
+                            {dualPackages.group?.remaining ?? 0} <span className="text-xs text-gray-400 font-semibold">/ {dualPackages.group?.initial ?? 0} left</span>
+                          </span>
+                        </div>
+                        <div className="w-full h-2 bg-gray-200 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#E6FF2B] transition-all duration-500"
+                            style={{ width: `${Math.min(100, Math.max(0, (((dualPackages.group?.used ?? 0) / (dualPackages.group?.initial || 1))) * 100))}%` }}
+                          ></div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-4 bg-[#F9F7F2]/80 backdrop-blur-md rounded-2xl p-3 border border-gray-100">
+                        <div>
+                          <p className="text-[10px] font-bold text-[#898A8D] uppercase tracking-widest mb-0.5">Package Expiration</p>
+                          <p className="text-sm font-bold text-[#0B4550]">
+                            {clientData.expiry ? formatDbDate(clientData.expiry) : 'No Expiration'}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[10px] font-bold text-[#898A8D] uppercase tracking-widest mb-0.5">Time Remaining</p>
+                          <p className="text-sm font-bold text-[#0B4550]">
+                            {(() => {
+                              const days = calculateRemainingDays(clientData.expiry);
+                              if (days === null) return 'No Time Limit';
                               if (days < 0) return 'Expired';
                               if (days === 0) return 'Expires Today';
                               return `${days} Days Left`;
@@ -1670,16 +2271,34 @@ Client Special Requests: ${customPrompt || 'None'}
                               </p>
                             </div>
                           </div>
-                          <button
-                            onClick={() => {
-                              if (window.confirm(`Are you sure you want to cancel your spot in ${booking.title}?`)) {
-                                handleQuickCancel(booking);
-                              }
-                            }}
-                            className="px-4 py-2 bg-transparent hover:bg-red-500/20 text-white/80 hover:text-red-300 border border-white/20 hover:border-red-500/30 rounded-full text-xs font-bold transition-all"
-                          >
-                            Cancel Class
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <a
+                              href={getGoogleCalendarUrl(booking)}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="Add to Google Calendar"
+                              className="p-2 rounded-xl bg-white/10 hover:bg-[#E6FF2B] text-white/90 hover:text-[#0B4550] transition-all flex items-center justify-center"
+                            >
+                              <CalendarPlus size={15} />
+                            </a>
+                            <button
+                              onClick={() => downloadSessionICS(booking)}
+                              title="Download .ics (Apple / Outlook)"
+                              className="p-2 rounded-xl bg-white/10 hover:bg-[#E6FF2B] text-white/90 hover:text-[#0B4550] transition-all flex items-center justify-center"
+                            >
+                              <Download size={15} />
+                            </button>
+                            <button
+                              onClick={() => {
+                                if (window.confirm(`Are you sure you want to cancel your spot in ${booking.title}?`)) {
+                                  handleQuickCancel(booking);
+                                }
+                              }}
+                              className="px-4 py-2 bg-transparent hover:bg-red-500/20 text-white/80 hover:text-red-300 border border-white/20 hover:border-red-500/30 rounded-full text-xs font-bold transition-all"
+                            >
+                              Cancel Class
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1719,6 +2338,64 @@ Client Special Requests: ${customPrompt || 'None'}
                             {(() => {
                               const days = calculateRemainingDays(clientData.expiry);
                               if (days === null) return 'Unlimited Days';
+                              if (days < 0) return 'Expired';
+                              if (days === 0) return 'Expires Today';
+                              return `${days} Days Left`;
+                            })()}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ) : dualPackages ? (
+                    /* MOBILE DUAL PACKAGES: PT VS GROUP */
+                    <div className="space-y-3 w-full">
+                      {/* PT Counter */}
+                      <div className="bg-[#F9F7F2] rounded-2xl p-3 border border-gray-150">
+                        <div className="flex justify-between items-center mb-1">
+                          <span className="text-[10px] font-black uppercase text-[#0B4550] flex items-center gap-1.5">
+                            <span>🥊</span> PT Sessions
+                          </span>
+                          <span className="text-xs font-black text-[#0B4550]">
+                            {dualPackages.pt?.remaining ?? 0} <span className="text-[9px] text-gray-400 font-semibold">/ {dualPackages.pt?.initial ?? 0} left</span>
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-gray-200 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#0B4550] transition-all duration-500"
+                            style={{ width: `${Math.min(100, Math.max(0, (((dualPackages.pt?.used ?? 0) / (dualPackages.pt?.initial || 1))) * 100))}%` }}
+                          ></div>
+                        </div>
+                      </div>
+
+                      {/* Group Counter */}
+                      <div className="bg-[#F9F7F2] rounded-2xl p-3 border border-gray-150">
+                        <div className="flex justify-between items-center mb-1">
+                          <span className="text-[10px] font-black uppercase text-[#0B4550] flex items-center gap-1.5">
+                            <span>👥</span> Group Classes
+                          </span>
+                          <span className="text-xs font-black text-[#0B4550]">
+                            {dualPackages.group?.remaining ?? 0} <span className="text-[9px] text-gray-400 font-semibold">/ {dualPackages.group?.initial ?? 0} left</span>
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-gray-200 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#E6FF2B] transition-all duration-500"
+                            style={{ width: `${Math.min(100, Math.max(0, (((dualPackages.group?.used ?? 0) / (dualPackages.group?.initial || 1))) * 100))}%` }}
+                          ></div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 bg-[#F9F7F2] rounded-2xl p-3 border border-gray-100">
+                        <div>
+                          <p className="text-[9px] font-bold text-[#898A8D] uppercase tracking-widest mb-0.5">Package Expiration</p>
+                          <p className="text-xs font-black text-[#0B4550]">{clientData.expiry ? formatDbDate(clientData.expiry) : 'No Expiration'}</p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[9px] font-bold text-[#898A8D] uppercase tracking-widest mb-0.5">Time Remaining</p>
+                          <p className="text-xs font-black text-[#0B4550]">
+                            {(() => {
+                              const days = calculateRemainingDays(clientData.expiry);
+                              if (days === null) return 'No Time Limit';
                               if (days < 0) return 'Expired';
                               if (days === 0) return 'Expires Today';
                               return `${days} Days Left`;
@@ -1919,16 +2596,34 @@ Client Special Requests: ${customPrompt || 'None'}
                             </p>
                           </div>
                         </div>
-                        <button
-                          onClick={() => {
-                            if (window.confirm(`Are you sure you want to cancel your spot in ${booking.title}?`)) {
-                              handleQuickCancel(booking);
-                            }
-                          }}
-                          className="p-2 rounded-xl bg-red-500/10 text-red-500 hover:bg-red-500/20"
-                        >
-                          <Trash2 size={16} />
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <a
+                            href={getGoogleCalendarUrl(booking)}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Add to Google Calendar"
+                            className="p-2 rounded-xl bg-white text-[#0B4550] border border-gray-150 shadow-xs flex items-center justify-center"
+                          >
+                            <CalendarPlus size={14} />
+                          </a>
+                          <button
+                            onClick={() => downloadSessionICS(booking)}
+                            title="Download .ics"
+                            className="p-2 rounded-xl bg-white text-[#0B4550] border border-gray-150 shadow-xs flex items-center justify-center"
+                          >
+                            <Download size={14} />
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (window.confirm(`Are you sure you want to cancel your spot in ${booking.title}?`)) {
+                                handleQuickCancel(booking);
+                              }
+                            }}
+                            className="p-2 rounded-xl bg-red-500/10 text-red-500 hover:bg-red-500/20"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -3591,7 +4286,7 @@ Client Special Requests: ${customPrompt || 'None'}
               <div id="printable-invoice-area" className="bg-white text-gray-800 font-sans leading-relaxed p-2">
                 <div className="flex flex-col md:flex-row md:justify-between items-start gap-4 md:gap-0 mb-12">
                   <div>
-                    <h1 className="text-3xl font-black text-[#0B4550] tracking-tight uppercase">TrackPoint App</h1>
+                    <h1 className="text-3xl font-black text-[#0B4550] tracking-tight uppercase">{trainerCompanyName || 'The Backyard Muay Thai'}</h1>
                     <p className="text-xs text-gray-400 mt-1 font-bold tracking-widest uppercase">Premium Performance & Coaching Portal</p>
                   </div>
                   <div className="text-right">
@@ -3852,6 +4547,64 @@ Client Special Requests: ${customPrompt || 'None'}
             })()}
           </div>
         </div>
+
+        {/* PWA INSTALL GUIDE MODAL */}
+        {showPwaGuide && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+            <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-gray-100 flex flex-col gap-5 relative animate-in zoom-in-95 duration-200">
+              <div className="flex justify-between items-start">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-[#0B4550] text-[#E6FF2B] flex items-center justify-center font-black text-xl shadow-sm">
+                    🥊
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-black text-[#0B4550]">Install BKYD to Phone</h3>
+                    <p className="text-xs text-[#898A8D] font-bold">Add to Home Screen for 1-tap gym access</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setShowPwaGuide(false)}
+                  className="w-8 h-8 rounded-full bg-gray-100 text-gray-500 hover:bg-gray-200 flex items-center justify-center text-sm font-bold"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                {/* iOS Instructions */}
+                <div className="p-4 rounded-2xl bg-[#F9F7F2] border border-gray-150">
+                  <div className="flex items-center gap-2 mb-2 font-black text-xs text-[#0B4550] uppercase tracking-wider">
+                    <span>🍏</span> iPhone (Safari)
+                  </div>
+                  <ol className="text-xs text-gray-700 space-y-1.5 list-decimal list-inside font-medium leading-relaxed">
+                    <li>Tap the <strong>Share</strong> button <Share2 size={13} className="inline mx-0.5 text-[#0B4550]" /> at the bottom of Safari.</li>
+                    <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
+                    <li>Tap <strong>Add</strong> in the top right corner.</li>
+                  </ol>
+                </div>
+
+                {/* Android Instructions */}
+                <div className="p-4 rounded-2xl bg-[#F9F7F2] border border-gray-150">
+                  <div className="flex items-center gap-2 mb-2 font-black text-xs text-[#0B4550] uppercase tracking-wider">
+                    <span>🤖</span> Android (Chrome)
+                  </div>
+                  <ol className="text-xs text-gray-700 space-y-1.5 list-decimal list-inside font-medium leading-relaxed">
+                    <li>Tap the <strong>three dots (⋮)</strong> at the top right of Chrome.</li>
+                    <li>Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>.</li>
+                    <li>Confirm by tapping <strong>Install</strong>.</li>
+                  </ol>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setShowPwaGuide(false)}
+                className="w-full py-3 rounded-2xl bg-[#0B4550] text-[#E6FF2B] font-black text-sm hover:scale-[1.01] active:scale-[0.99] transition-all shadow-md"
+              >
+                Got It, Let's Train! 🥊
+              </button>
+            </div>
+          </div>
+        )}
 
       </main>
     </div>

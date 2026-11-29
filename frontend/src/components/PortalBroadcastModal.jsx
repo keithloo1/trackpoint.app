@@ -1,0 +1,282 @@
+import React, { useState, useMemo } from 'react';
+import { supabase } from '../supabaseClient';
+import {
+  X, Send, CheckCircle2, Search, Share2, Copy, Check,
+  ExternalLink, Sparkles, AlertCircle, ArrowRight, MessageSquare
+} from 'lucide-react';
+import { generateWhatsAppMessage, buildWhatsAppUrl, formatDisplayPhone } from '../lib/whatsapp';
+
+export default function PortalBroadcastModal({ isOpen, onClose, clients = [], onClientUpdated }) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterTab, setFilterTab] = useState('not_sent'); // 'not_sent', 'all', 'sent'
+  const [isUpdating, setIsUpdating] = useState(false);
+  const [copiedId, setCopiedId] = useState(null);
+
+  if (!isOpen) return null;
+
+  // Active clients only
+  const activeClients = useMemo(() => {
+    return (clients || []).filter(c => c && c.status !== 'Archived');
+  }, [clients]);
+
+  // Parse portal sent status from client notes
+  const clientsWithStatus = useMemo(() => {
+    return activeClients.map(c => {
+      let sentDate = '';
+      if (c.notes && c.notes.includes('---PORTAL_SENT---')) {
+        sentDate = c.notes.split('---PORTAL_SENT---')[1].split('---')[0].trim();
+      }
+      return {
+        ...c,
+        isSent: !!sentDate,
+        sentDate
+      };
+    });
+  }, [activeClients]);
+
+  // Counts
+  const totalCount = clientsWithStatus.length;
+  const sentCount = clientsWithStatus.filter(c => c.isSent).length;
+  const notSentCount = totalCount - sentCount;
+  const progressPercent = totalCount > 0 ? Math.round((sentCount / totalCount) * 100) : 0;
+
+  // Filtered list
+  const filteredList = useMemo(() => {
+    let list = clientsWithStatus;
+    if (filterTab === 'not_sent') list = list.filter(c => !c.isSent);
+    if (filterTab === 'sent') list = list.filter(c => c.isSent);
+
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      list = list.filter(c =>
+        (c.name && c.name.toLowerCase().includes(q)) ||
+        (c.phone && c.phone.includes(q))
+      );
+    }
+    return list;
+  }, [clientsWithStatus, filterTab, searchQuery]);
+
+  // The next client in line for rapid dispatch
+  const nextClientInQueue = useMemo(() => {
+    return clientsWithStatus.find(c => !c.isSent && c.phone);
+  }, [clientsWithStatus]);
+
+  // Mark client as sent in Supabase notes
+  const markClientAsSent = async (client) => {
+    const todayStr = new Date().toLocaleDateString('en-CA');
+    let rawNotes = client.notes || '';
+
+    if (rawNotes.includes('---PORTAL_SENT---')) {
+      const parts = rawNotes.split('---PORTAL_SENT---');
+      const before = parts[0];
+      const after = parts[1].includes('---') ? '---' + parts[1].split('---').slice(1).join('---') : '';
+      rawNotes = `${before}---PORTAL_SENT---\n${todayStr}\n\n${after}`;
+    } else {
+      rawNotes += `\n\n---PORTAL_SENT---\n${todayStr}`;
+    }
+
+    try {
+      await supabase.from('clients').update({ notes: rawNotes }).eq('id', client.id);
+      if (onClientUpdated) {
+        onClientUpdated({ ...client, notes: rawNotes });
+      }
+    } catch (e) {
+      console.error("Error marking client as sent:", e);
+    }
+  };
+
+  // Dispatch message via WhatsApp
+  const handleDispatch = (client) => {
+    const portalLink = `${window.location.origin}/client/${client.id}`;
+    const message = generateWhatsAppMessage('portal_invite', {
+      client,
+      name: client.name,
+      portal_link: portalLink,
+      gym_name: 'The Backyard Muay Thai'
+    });
+
+    const url = buildWhatsAppUrl(client.phone, message);
+    if (url) {
+      window.open(url, '_blank');
+      markClientAsSent(client);
+    } else {
+      alert(`Client ${client.name} does not have a valid phone number!`);
+    }
+  };
+
+  const handleCopyLink = (client) => {
+    const link = `${window.location.origin}/client/${client.id}`;
+    navigator.clipboard.writeText(link);
+    setCopiedId(client.id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+      <div className="bg-white rounded-[2.5rem] p-6 sm:p-8 max-w-2xl w-full shadow-2xl relative border border-gray-100 flex flex-col max-h-[90vh] animate-in zoom-in-95 duration-200">
+        {/* Close Button */}
+        <button
+          onClick={onClose}
+          className="absolute top-5 right-5 w-10 h-10 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-500 hover:text-gray-800 flex items-center justify-center transition-all cursor-pointer"
+        >
+          <X size={18} />
+        </button>
+
+        {/* HEADER */}
+        <div className="mb-6">
+          <div className="flex items-center gap-2 mb-1">
+            <span className="w-8 h-8 rounded-xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center text-sm shadow-sm">
+              📲
+            </span>
+            <h2 className="text-xl sm:text-2xl font-black text-[#0B4550] tracking-tight">
+              Broadcast BKYD App Links
+            </h2>
+          </div>
+          <p className="text-xs text-gray-500 font-medium">
+            Send members their personalized link to The Backyard Muay Thai web app.
+          </p>
+        </div>
+
+        {/* PROGRESS BANNER */}
+        <div className="bg-[#F9F7F2] rounded-3xl p-4 sm:p-5 border border-gray-100 mb-6 flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-wider text-gray-400">Broadcast Progress</p>
+              <p className="text-base font-black text-[#0B4550]">
+                {sentCount} of {totalCount} sent ({progressPercent}%)
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-xs font-bold">
+              <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-lg">
+                {notSentCount} Pending
+              </span>
+              <span className="px-2.5 py-1 bg-[#0B4550] text-[#E6FF2B] rounded-lg">
+                {sentCount} Sent
+              </span>
+            </div>
+          </div>
+
+          {/* Progress Bar */}
+          <div className="w-full h-2.5 bg-gray-200 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-[#0B4550] to-[#25D366] transition-all duration-500"
+              style={{ width: `${progressPercent}%` }}
+            ></div>
+          </div>
+
+          {/* Rapid Runner Button */}
+          {nextClientInQueue && (
+            <button
+              onClick={() => handleDispatch(nextClientInQueue)}
+              className="w-full mt-1 py-3 bg-[#25D366] hover:bg-[#20bd5a] text-white rounded-2xl text-xs font-black flex items-center justify-center gap-2 shadow-md hover:scale-[1.01] active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <Send size={15} />
+              <span>Send Next to {nextClientInQueue.name.split(' ')[0]} via WhatsApp →</span>
+            </button>
+          )}
+        </div>
+
+        {/* FILTER TABS & SEARCH */}
+        <div className="flex flex-col sm:flex-row gap-3 mb-4">
+          {/* Tabs */}
+          <div className="flex items-center p-1 bg-[#F9F7F2] rounded-2xl border border-gray-150 shrink-0">
+            <button
+              onClick={() => setFilterTab('not_sent')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                filterTab === 'not_sent' ? 'bg-[#0B4550] text-white shadow-xs' : 'text-gray-500 hover:text-gray-800'
+              }`}
+            >
+              Pending ({notSentCount})
+            </button>
+            <button
+              onClick={() => setFilterTab('sent')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                filterTab === 'sent' ? 'bg-[#0B4550] text-white shadow-xs' : 'text-gray-500 hover:text-gray-800'
+              }`}
+            >
+              Sent ({sentCount})
+            </button>
+            <button
+              onClick={() => setFilterTab('all')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                filterTab === 'all' ? 'bg-[#0B4550] text-white shadow-xs' : 'text-gray-500 hover:text-gray-800'
+              }`}
+            >
+              All ({totalCount})
+            </button>
+          </div>
+
+          {/* Search */}
+          <div className="relative flex-1">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search member name or phone..."
+              className="w-full bg-[#F9F7F2] border border-gray-200 focus:border-[#0B4550] rounded-2xl py-2 pl-9 pr-3 text-xs font-bold text-[#0B4550] outline-none"
+            />
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+          </div>
+        </div>
+
+        {/* CLIENT LIST */}
+        <div className="flex-1 overflow-y-auto space-y-2 pr-1 min-h-[220px]">
+          {filteredList.length === 0 ? (
+            <div className="py-12 text-center text-gray-400 font-medium text-xs">
+              No members found matching this filter.
+            </div>
+          ) : (
+            filteredList.map((client) => {
+              const isCopied = copiedId === client.id;
+
+              return (
+                <div
+                  key={client.id}
+                  className="p-3 bg-white hover:bg-[#F9F7F2] rounded-2xl border border-gray-150 flex items-center justify-between gap-3 transition-all"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h4 className="text-sm font-black text-[#0B4550] truncate">{client.name}</h4>
+                      {client.isSent ? (
+                        <span className="text-[9px] font-black uppercase px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-md shrink-0">
+                          Sent ✓ {client.sentDate ? `(${client.sentDate})` : ''}
+                        </span>
+                      ) : (
+                        <span className="text-[9px] font-black uppercase px-2 py-0.5 bg-amber-100 text-amber-800 rounded-md shrink-0">
+                          Pending
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-gray-400 font-medium truncate mt-0.5">
+                      {formatDisplayPhone(client.phone) || 'No phone number'}
+                    </p>
+                  </div>
+
+                  {/* Actions */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={() => handleCopyLink(client)}
+                      className="w-8 h-8 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-600 flex items-center justify-center transition-all cursor-pointer"
+                      title="Copy Portal Link"
+                    >
+                      {isCopied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+                    </button>
+
+                    <button
+                      onClick={() => handleDispatch(client)}
+                      className="px-3 py-1.5 bg-[#25D366] hover:bg-[#20bd5a] text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+                      title="Send via WhatsApp"
+                    >
+                      <MessageSquare size={13} />
+                      <span>{client.isSent ? 'Resend' : 'Send'}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

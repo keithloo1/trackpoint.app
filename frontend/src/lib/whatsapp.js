@@ -44,6 +44,7 @@ export const DEFAULT_WHATSAPP_TEMPLATES = {
   payment_receipt: `Hi {name}! 🎉 Thank you for your payment of RM {amount} for {package} on {date}. Your account has been credited. Let's crush your fitness goals! 🚀`,
   inactivity_checkin: `Hey {name}! 👋 Haven't seen you at {gym_name} in a while—hope everything is going well! When are we getting back to the grind? Let me know what day works for you this week! 🥊`,
   birthday: `Happy Birthday {name}! 🎂 Wishing you strength, health and happiness from {gym_name}! Enjoy your special day! 🎉`,
+  portal_invite: `Hey {name}! 🥊 Welcome to The Backyard Muay Thai (BKYD)!\n\nHere is your personal link to your BKYD app:\n{portal_link}\n\nUse it to:\n✓ Check your remaining PT & Group sessions\n✓ Book upcoming classes with 1 tap\n✓ Self check-in when you arrive at the gym\n✓ Track your workouts and personal bests\n\nBookmark it or tap 'Add to Home Screen' on your phone so it's always ready! See you on the mats! 🔥`,
   custom: `Hi {name}! 👋 `
 };
 
@@ -56,6 +57,7 @@ export const TEMPLATE_LABELS = {
   payment_receipt: 'Payment Receipt',
   inactivity_checkin: 'Inactivity Check-in',
   birthday: 'Birthday Wish',
+  portal_invite: 'BKYD Portal Invite',
   custom: 'Custom Message'
 };
 
@@ -75,7 +77,8 @@ export const generateWhatsAppMessage = (type, data = {}, customTemplates = {}) =
   const amountStr = data.amount !== undefined ? Number(data.amount).toFixed(2) : '0.00';
   const workoutTitle = data.workout?.title || data.title || 'Workout Log';
   const workoutContent = data.workout?.content || data.content || '';
-  const gymName = data.gym_name || 'TrackPoint';
+  const gymName = data.gym_name || 'The Backyard Muay Thai';
+  const portalLink = data.portal_link || data.portalLink || (data.client?.id ? `${window.location.origin}/client/${data.client.id}` : '');
 
   let paymentInfo = '';
   if (data.bank_name && data.bank_account_number) {
@@ -96,6 +99,7 @@ export const generateWhatsAppMessage = (type, data = {}, customTemplates = {}) =
     .replace(/{title}/g, workoutTitle)
     .replace(/{content}/g, workoutContent)
     .replace(/{gym_name}/g, gymName)
+    .replace(/{portal_link}/g, portalLink)
     .replace(/{payment_info}/g, paymentInfo);
 
   return text;
