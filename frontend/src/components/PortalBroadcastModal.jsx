@@ -6,11 +6,17 @@ import {
 } from 'lucide-react';
 import { generateWhatsAppMessage, buildWhatsAppUrl, formatDisplayPhone } from '../lib/whatsapp';
 
-export default function PortalBroadcastModal({ isOpen, onClose, clients = [], onClientUpdated }) {
+export default function PortalBroadcastModal({
+  isOpen,
+  onClose,
+  clients = [],
+  onClientUpdated,
+  onBroadcastSent
+}) {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterTab, setFilterTab] = useState('not_sent'); // 'not_sent', 'all', 'sent'
-  const [isUpdating, setIsUpdating] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
+  const [sentClientIds, setSentClientIds] = useState(new Set());
 
   if (!isOpen) return null;
 
@@ -19,20 +25,24 @@ export default function PortalBroadcastModal({ isOpen, onClose, clients = [], on
     return (clients || []).filter(c => c && c.status !== 'Archived');
   }, [clients]);
 
-  // Parse portal sent status from client notes
+  // Parse portal sent status from client notes + local session overrides
   const clientsWithStatus = useMemo(() => {
     return activeClients.map(c => {
       let sentDate = '';
       if (c.notes && c.notes.includes('---PORTAL_SENT---')) {
-        sentDate = c.notes.split('---PORTAL_SENT---')[1].split('---')[0].trim();
+        try {
+          sentDate = c.notes.split('---PORTAL_SENT---')[1].split('---')[0].trim();
+        } catch (e) {}
       }
+      const isSent = !!sentDate || sentClientIds.has(c.id);
       return {
         ...c,
-        isSent: !!sentDate,
-        sentDate
+        name: c.name || 'Member',
+        isSent,
+        sentDate: sentDate || (sentClientIds.has(c.id) ? 'Today' : '')
       };
     });
-  }, [activeClients]);
+  }, [activeClients, sentClientIds]);
 
   // Counts
   const totalCount = clientsWithStatus.length;
@@ -49,8 +59,8 @@ export default function PortalBroadcastModal({ isOpen, onClose, clients = [], on
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
       list = list.filter(c =>
-        (c.name && c.name.toLowerCase().includes(q)) ||
-        (c.phone && c.phone.includes(q))
+        ((c.name || '').toLowerCase().includes(q)) ||
+        ((c.phone || '').includes(q))
       );
     }
     return list;
@@ -61,8 +71,10 @@ export default function PortalBroadcastModal({ isOpen, onClose, clients = [], on
     return clientsWithStatus.find(c => !c.isSent && c.phone);
   }, [clientsWithStatus]);
 
-  // Mark client as sent in Supabase notes
+  // Mark client as sent in Supabase notes and local state
   const markClientAsSent = async (client) => {
+    setSentClientIds(prev => new Set([...prev, client.id]));
+
     const todayStr = new Date().toLocaleDateString('en-CA');
     let rawNotes = client.notes || '';
 
@@ -77,30 +89,38 @@ export default function PortalBroadcastModal({ isOpen, onClose, clients = [], on
 
     try {
       await supabase.from('clients').update({ notes: rawNotes }).eq('id', client.id);
-      if (onClientUpdated) {
-        onClientUpdated({ ...client, notes: rawNotes });
-      }
+      if (onClientUpdated) onClientUpdated({ ...client, notes: rawNotes });
+      if (onBroadcastSent) onBroadcastSent();
     } catch (e) {
       console.error("Error marking client as sent:", e);
     }
   };
 
-  // Dispatch message via WhatsApp
-  const handleDispatch = (client) => {
+  // Helper to build WhatsApp URL for a client
+  const getClientWhatsAppUrl = (client) => {
+    if (!client || !client.phone) return '';
     const portalLink = `${window.location.origin}/client/${client.id}`;
     const message = generateWhatsAppMessage('portal_invite', {
       client,
-      name: client.name,
+      name: client.name || 'there',
       portal_link: portalLink,
       gym_name: 'The Backyard Muay Thai'
     });
+    return buildWhatsAppUrl(client.phone, message);
+  };
 
-    const url = buildWhatsAppUrl(client.phone, message);
+  // Dispatch message via WhatsApp
+  const handleDispatch = (client) => {
+    if (!client) return;
+    const url = getClientWhatsAppUrl(client);
     if (url) {
-      window.open(url, '_blank');
+      const win = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!win) {
+        window.location.href = url;
+      }
       markClientAsSent(client);
     } else {
-      alert(`Client ${client.name} does not have a valid phone number!`);
+      alert(`Client "${client.name || 'Member'}" does not have a valid phone number!`);
     }
   };
 
@@ -111,8 +131,11 @@ export default function PortalBroadcastModal({ isOpen, onClose, clients = [], on
     setTimeout(() => setCopiedId(null), 2000);
   };
 
+  const nextFirstName = nextClientInQueue ? (nextClientInQueue.name || 'Member').trim().split(' ')[0] : '';
+  const nextUrl = nextClientInQueue ? getClientWhatsAppUrl(nextClientInQueue) : '';
+
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
       <div className="bg-white rounded-[2.5rem] p-6 sm:p-8 max-w-2xl w-full shadow-2xl relative border border-gray-100 flex flex-col max-h-[90vh] animate-in zoom-in-95 duration-200">
         {/* Close Button */}
         <button
@@ -125,7 +148,7 @@ export default function PortalBroadcastModal({ isOpen, onClose, clients = [], on
         {/* HEADER */}
         <div className="mb-6">
           <div className="flex items-center gap-2 mb-1">
-            <span className="w-8 h-8 rounded-xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center text-sm shadow-sm">
+            <span className="w-8 h-8 rounded-xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center text-sm shadow-sm font-black">
               📲
             </span>
             <h2 className="text-xl sm:text-2xl font-black text-[#0B4550] tracking-tight">
@@ -166,13 +189,16 @@ export default function PortalBroadcastModal({ isOpen, onClose, clients = [], on
 
           {/* Rapid Runner Button */}
           {nextClientInQueue && (
-            <button
-              onClick={() => handleDispatch(nextClientInQueue)}
-              className="w-full mt-1 py-3 bg-[#25D366] hover:bg-[#20bd5a] text-white rounded-2xl text-xs font-black flex items-center justify-center gap-2 shadow-md hover:scale-[1.01] active:scale-[0.99] transition-all cursor-pointer"
+            <a
+              href={nextUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => markClientAsSent(nextClientInQueue)}
+              className="w-full mt-1 py-3 bg-[#25D366] hover:bg-[#20bd5a] text-white rounded-2xl text-xs font-black flex items-center justify-center gap-2 shadow-md hover:scale-[1.01] active:scale-[0.99] transition-all cursor-pointer text-center no-underline"
             >
               <Send size={15} />
-              <span>Send Next to {nextClientInQueue.name.split(' ')[0]} via WhatsApp →</span>
-            </button>
+              <span>Send Next to {nextFirstName} via WhatsApp →</span>
+            </a>
           )}
         </div>
 
@@ -228,6 +254,7 @@ export default function PortalBroadcastModal({ isOpen, onClose, clients = [], on
           ) : (
             filteredList.map((client) => {
               const isCopied = copiedId === client.id;
+              const directUrl = getClientWhatsAppUrl(client);
 
               return (
                 <div
@@ -262,14 +289,28 @@ export default function PortalBroadcastModal({ isOpen, onClose, clients = [], on
                       {isCopied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
                     </button>
 
-                    <button
-                      onClick={() => handleDispatch(client)}
-                      className="px-3 py-1.5 bg-[#25D366] hover:bg-[#20bd5a] text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
-                      title="Send via WhatsApp"
-                    >
-                      <MessageSquare size={13} />
-                      <span>{client.isSent ? 'Resend' : 'Send'}</span>
-                    </button>
+                    {directUrl ? (
+                      <a
+                        href={directUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => markClientAsSent(client)}
+                        className="px-3 py-1.5 bg-[#25D366] hover:bg-[#20bd5a] text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer no-underline"
+                        title="Send via WhatsApp"
+                      >
+                        <MessageSquare size={13} />
+                        <span>{client.isSent ? 'Resend' : 'Send'}</span>
+                      </a>
+                    ) : (
+                      <button
+                        onClick={() => alert(`Client "${client.name}" has no phone number entered.`)}
+                        className="px-3 py-1.5 bg-gray-200 text-gray-400 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-not-allowed"
+                        title="No phone number"
+                      >
+                        <MessageSquare size={13} />
+                        <span>No Phone</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );

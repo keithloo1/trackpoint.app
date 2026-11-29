@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="128" fill="#0B4550"/>
+  <circle cx="256" cy="256" r="220" fill="none" stroke="#E6FF2B" stroke-width="12" opacity="0.4"/>
+  <text x="256" y="270" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="130" font-weight="900" fill="#E6FF2B" text-anchor="middle" letter-spacing="4">BKYD</text>
+  <text x="256" y="340" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="42" font-weight="800" fill="#FFFFFF" text-anchor="middle" letter-spacing="8">MUAY THAI</text>
+  <g transform="translate(256, 130) scale(1.6)">
+    <path d="M-12,-15 C-25,-15 -35,-5 -35,10 C-35,28 -18,40 -2,42 C1,42 4,42 7,42 C23,40 40,28 40,10 C40,-5 30,-15 17,-15 C10,-15 5,-10 2.5,-5 C0,-10 -5,-15 -12,-15 Z" fill="#E6FF2B"/>
+    <circle cx="-12" cy="10" r="6" fill="#0B4550"/>
+    <circle cx="17" cy="10" r="6" fill="#0B4550"/>
+  </g>
+</svg>

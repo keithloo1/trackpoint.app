@@ -99,6 +99,7 @@ export default function WhatsAppModal({
   const availableTypes = [
     'session_reminder',
     'booking_confirmation',
+    'portal_invite',
     'low_package',
     'membership_expiry',
     'workout_summary',

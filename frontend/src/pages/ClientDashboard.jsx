@@ -505,56 +505,78 @@ export default function ClientDashboard() {
           .or(`client_name.eq."${ACTUAL_CLIENT_ID}",client_name.eq."${realClient.name}"`)
           .order('created_at', { ascending: false });
 
-        // FETCH LIVE SESSIONS FOR THIS TRAINER
-        const { data: sessionsData } = await supabase.from('sessions').select('*').eq('trainer_id', TRAINER_ID).neq('type', 'Blocked').order('date', { ascending: true }).order('time', { ascending: true });
-        // FETCH BOOKINGS JOINED WITH CLIENT NAMES (Paginated to handle >1000 bookings)
-        let bookingsData = [];
-        let bFrom = 0;
-        const bPageSize = 1000;
-        while (true) {
-          const { data: bChunk, error: bErr } = await supabase
-            .from('bookings')
-            .select('*, clients(name)')
-            .range(bFrom, bFrom + bPageSize - 1);
-          if (bErr) {
-            console.error("SUPABASE BOOKING ERROR:", bErr);
-            break;
-          }
-          if (bChunk && bChunk.length > 0) {
-            bookingsData = bookingsData.concat(bChunk);
-            if (bChunk.length < bPageSize) break;
-            bFrom += bPageSize;
-          } else {
-            break;
-          }
-        }
+        // Set dynamic BKYD page title & theme
+        document.title = "The Backyard Muay Thai • BKYD";
 
-        let clientUpcoming = [];
+        // FETCH LIVE SESSIONS FOR THE GYM
+        const activeTrainerId = TRAINER_ID || 'dc8eaec3-1faf-475b-8c00-a4be684e278e';
+        const { data: rawSessions } = await supabase
+          .from('sessions')
+          .select('*')
+          .or(`trainer_id.eq.${activeTrainerId},trainer_id.eq.dc8eaec3-1faf-475b-8c00-a4be684e278e`)
+          .neq('type', 'Blocked')
+          .order('date', { ascending: true })
+          .order('time', { ascending: true });
 
-        if (sessionsData && bookingsData) {
-          const formattedSessions = sessionsData.map(session => {
-            const sessionBookings = bookingsData.filter(b => b.session_id === session.id);
-            const isBookedByMe = sessionBookings.some(b => b.client_id === ACTUAL_CLIENT_ID);
+        const sessionsData = rawSessions || [];
 
-            const fullSession = {
-              ...session,
-              isBookedByMe,
-              attendees: sessionBookings.map(b => ({ client_id: b.client_id, name: b.clients?.name || 'Unknown' }))
+        // FETCH THIS CLIENT'S BOOKINGS DIRECTLY (fast, accurate, covers all 1-on-1 PT and Group classes)
+        const { data: myBookingsData } = await supabase
+          .from('bookings')
+          .select('*, sessions(*)')
+          .eq('client_id', ACTUAL_CLIENT_ID);
+
+        const myBookings = (myBookingsData || []).filter(b => b.status !== 'Cancelled');
+
+        // FETCH ACTIVE BOOKINGS TO COUNT CLASS CAPACITY
+        const { data: activeBookings } = await supabase
+          .from('bookings')
+          .select('id, session_id, client_id, status')
+          .neq('status', 'Cancelled');
+
+        const bookingsData = activeBookings || [];
+
+        // Construct upcoming bookings directly from myBookings
+        const todayLocal = new Date();
+        todayLocal.setHours(0, 0, 0, 0);
+
+        const clientUpcoming = myBookings
+          .map(b => {
+            const s = b.sessions || sessionsData.find(sd => sd.id === b.session_id) || {};
+            return {
+              id: s.id || b.session_id,
+              booking_id: b.id,
+              title: s.title || 'Training Session',
+              date: s.date || b.session_date,
+              time: s.time || b.time_slot,
+              coach: s.coach || 'Coach Keith',
+              location: s.location || 'The Backyard Muay Thai',
+              type: s.type || 'Session',
+              capacity: s.capacity || 10,
+              status: b.status,
+              isBookedByMe: true
             };
+          })
+          .filter(booking => {
+            const bDate = parseLocalDate(booking.date);
+            return bDate && bDate >= todayLocal;
+          })
+          .sort((a, b) => new Date(a.date) - new Date(b.date));
 
-            // Add to upcoming if booked by this client and in the future (today or later)
-            if (isBookedByMe) {
-              const sessionDateObj = parseLocalDate(session.date);
-              const todayLocal = new Date();
-              todayLocal.setHours(0, 0, 0, 0);
-              if (sessionDateObj && sessionDateObj >= todayLocal) {
-                clientUpcoming.push(fullSession);
-              }
-            }
-            return fullSession;
-          });
-          setLiveSessions(formattedSessions);
-          setUpcomingBookings(clientUpcoming);
+        // Format all live sessions for the Available Classes hub
+        const formattedSessions = sessionsData.map(session => {
+          const sessionBookings = bookingsData.filter(b => b.session_id === session.id);
+          const isBookedByMe = myBookings.some(b => b.session_id === session.id);
+
+          return {
+            ...session,
+            isBookedByMe,
+            attendees: sessionBookings.map(b => ({ client_id: b.client_id }))
+          };
+        });
+
+        setLiveSessions(formattedSessions);
+        setUpcomingBookings(clientUpcoming);
 
           // Calculate sequential invoice numbers chronologically
           const invoiceNumMap = {};
@@ -610,7 +632,6 @@ export default function ClientDashboard() {
           }
 
           setActivityHistory(combined.sort((a, b) => b.date - a.date));
-        }
 
         const formattedWeights = weights ? weights.map(w => ({
           date: new Date(w.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
@@ -1118,16 +1139,50 @@ export default function ClientDashboard() {
     // 2. Deduct session IF they are not on an unlimited package
     let newRemaining = remaining;
     if (!clientData.unlimited) {
-      newRemaining = remaining - 1;
-      const newUsed = clientData.usedSessions + 1;
-      await supabase.from('clients').update({ remaining_package: newRemaining, used_sessions: newUsed }).eq('id', clientData.id);
+      newRemaining = Math.max(0, remaining - 1);
+      const newUsed = (clientData.usedSessions || 0) + 1;
+      let updatedDualPackages = dualPackages;
+      let notesToSave = clientData.notes || '';
+
+      if (dualPackages) {
+        const isPt = session.type === '1-on-1' || (session.title || '').toLowerCase().includes('pt');
+        const dp = JSON.parse(JSON.stringify(dualPackages));
+        if (isPt && dp.pt) {
+          dp.pt.remaining = Math.max(0, (dp.pt.remaining || 0) - 1);
+          dp.pt.used = (dp.pt.used || 0) + 1;
+        } else if (dp.group) {
+          dp.group.remaining = Math.max(0, (dp.group.remaining || 0) - 1);
+          dp.group.used = (dp.group.used || 0) + 1;
+        }
+        updatedDualPackages = dp;
+        newRemaining = (dp.pt?.remaining || 0) + (dp.group?.remaining || 0);
+
+        if (notesToSave.includes('---DUAL_PACKAGES---')) {
+          const parts = notesToSave.split('---DUAL_PACKAGES---');
+          const before = parts[0];
+          const after = parts[1].includes('---') ? '---' + parts[1].split('---').slice(1).join('---') : '';
+          notesToSave = `${before}---DUAL_PACKAGES---\n${JSON.stringify(dp)}\n\n${after}`;
+        } else {
+          notesToSave += `\n\n---DUAL_PACKAGES---\n${JSON.stringify(dp)}`;
+        }
+      }
+
+      await supabase.from('clients').update({
+        remaining_package: newRemaining,
+        used_sessions: newUsed,
+        notes: notesToSave
+      }).eq('id', clientData.id);
+
       await supabase.from('client_metrics').update({ used_sessions: newUsed }).eq('client_id', clientData.id);
+
       setClientData(prev => ({
         ...prev,
         remainingSessions: newRemaining,
         remaining_package: newRemaining,
-        usedSessions: newUsed
+        usedSessions: newUsed,
+        notes: notesToSave
       }));
+      setDualPackages(updatedDualPackages);
     }
 
     // 3. Instantly update UI arrays so capacity changes
@@ -1172,17 +1227,49 @@ export default function ClientDashboard() {
       let newRemaining = remaining;
       if (!clientData.unlimited) {
         newRemaining = remaining + 1;
-        const newUsed = Math.max(0, clientData.usedSessions - 1); // Prevent negative numbers
+        const newUsed = Math.max(0, (clientData.usedSessions || 0) - 1);
+        let updatedDualPackages = dualPackages;
+        let notesToSave = clientData.notes || '';
 
-        await supabase.from('clients').update({ remaining_package: newRemaining, used_sessions: newUsed }).eq('id', clientData.id);
+        if (dualPackages) {
+          const isPt = session.type === '1-on-1' || (session.title || '').toLowerCase().includes('pt');
+          const dp = JSON.parse(JSON.stringify(dualPackages));
+          if (isPt && dp.pt) {
+            dp.pt.remaining = (dp.pt.remaining || 0) + 1;
+            dp.pt.used = Math.max(0, (dp.pt.used || 0) - 1);
+          } else if (dp.group) {
+            dp.group.remaining = (dp.group.remaining || 0) + 1;
+            dp.group.used = Math.max(0, (dp.group.used || 0) - 1);
+          }
+          updatedDualPackages = dp;
+          newRemaining = (dp.pt?.remaining || 0) + (dp.group?.remaining || 0);
+
+          if (notesToSave.includes('---DUAL_PACKAGES---')) {
+            const parts = notesToSave.split('---DUAL_PACKAGES---');
+            const before = parts[0];
+            const after = parts[1].includes('---') ? '---' + parts[1].split('---').slice(1).join('---') : '';
+            notesToSave = `${before}---DUAL_PACKAGES---\n${JSON.stringify(dp)}\n\n${after}`;
+          } else {
+            notesToSave += `\n\n---DUAL_PACKAGES---\n${JSON.stringify(dp)}`;
+          }
+        }
+
+        await supabase.from('clients').update({
+          remaining_package: newRemaining,
+          used_sessions: newUsed,
+          notes: notesToSave
+        }).eq('id', clientData.id);
+
         await supabase.from('client_metrics').update({ used_sessions: newUsed }).eq('client_id', clientData.id);
 
         setClientData(prev => ({
           ...prev,
           remainingSessions: newRemaining,
           remaining_package: newRemaining,
-          usedSessions: newUsed
+          usedSessions: newUsed,
+          notes: notesToSave
         }));
+        setDualPackages(updatedDualPackages);
       }
 
       // 3. Update UI arrays
@@ -1876,7 +1963,8 @@ Client Special Requests: ${customPrompt || 'None'}
 
             {/* 2. IN-PORTAL GYM CHECK-IN CARD (IF TODAY HAS A CLASS) */}
             {(() => {
-              const todayStr = new Date().toISOString().split('T')[0];
+              const nowLocal = new Date();
+                    const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
               const todayClass = liveSessions.find(s => s.date === todayStr && s.type !== 'Blocked');
               if (!todayClass) return null;
               return (
@@ -2113,7 +2201,8 @@ Client Special Requests: ${customPrompt || 'None'}
 
                 <div className="flex-1 overflow-y-auto pr-1 space-y-3 scrollbar-thin scrollbar-thumb-white/20 hover:scrollbar-thumb-white/40">
                   {(() => {
-                    const todayStr = new Date().toISOString().split('T')[0];
+                    const nowLocal = new Date();
+                    const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
                     const futureSessions = liveSessions.filter(s => s.date >= todayStr && s.type !== '1-on-1' && s.type !== 'Blocked');
 
                     if (futureSessions.length === 0) {
@@ -2476,7 +2565,8 @@ Client Special Requests: ${customPrompt || 'None'}
                 </div>
                 <div className="flex-1 overflow-y-auto pr-1 space-y-3 no-scrollbar">
                   {(() => {
-                    const todayStr = new Date().toISOString().split('T')[0];
+                    const nowLocal = new Date();
+                    const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
                     const futureSessions = liveSessions.filter(s => s.date >= todayStr && s.type !== '1-on-1' && s.type !== 'Blocked');
 
                     if (futureSessions.length === 0) {
