@@ -1914,25 +1914,6 @@ Client Special Requests: ${customPrompt || 'None'}
               );
             })()}
 
-            {/* 3. COACH KEITH'S CORNER (SESSION FEEDBACK) */}
-            <div className="mb-4 bg-white border border-gray-150 rounded-3xl p-4 sm:p-5 shadow-sm flex items-center justify-between gap-4">
-              <div className="flex items-start gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-2xl bg-[#0B4550] text-[#E6FF2B] flex items-center justify-center text-lg font-black shrink-0 shadow-xs">
-                  🥊
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 mb-0.5">
-                    <span className="text-[10px] font-black uppercase tracking-widest text-[#0B4550] bg-[#E6FF2B] px-2 py-0.5 rounded-full">
-                      Coach Keith's Corner
-                    </span>
-                  </div>
-                  <p className="text-xs sm:text-sm font-bold text-[#0B4550] leading-snug italic">
-                    "{coachFeedback || "Chin tucked, hands high on defense, and snap that jab with authority. Great energy in training this week!"}"
-                  </p>
-                </div>
-              </div>
-            </div>
-
             {/* 4. LOW PACKAGE BALANCE ALERT WITH DUITNOW */}
             {(() => {
               const isLow = !clientData.unlimited && (
