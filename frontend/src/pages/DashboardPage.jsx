@@ -4540,7 +4540,10 @@ export default function Dashboard({ session }) {
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  const handleLogout = async () => await supabase.auth.signOut();
+  const handleLogout = async () => {
+    try { localStorage.removeItem('last_bkyd_client_id'); } catch (e) {}
+    await supabase.auth.signOut();
+  };
 
   const fetchLiveSchedule = async (trainerId, passedClients = null) => {
     const pageSize = 1000;

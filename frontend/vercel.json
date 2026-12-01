@@ -1,6 +1,10 @@
 {
   "rewrites": [
     {
+      "source": "/api/manifest.webmanifest",
+      "destination": "/api/manifest"
+    },
+    {
       "source": "/api/feeds/schedule.ics",
       "destination": "/api/feeds/schedule"
     },

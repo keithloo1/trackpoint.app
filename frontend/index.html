@@ -2,28 +2,83 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <!-- For Apple devices and general mobile touch icons -->
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-
-    <!-- Standard favicons -->
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
-    <link rel="icon" type="image/png" href="/favicon.png" />
-
-    <!-- Web App Manifest (required for progressive web apps) -->
-    <link rel="manifest" href="/site.webmanifest" />
+    <title>TrackPoint.app</title>
     <meta name="theme-color" content="#0B4550" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="BKYD" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <script>
+      (function () {
+        var path = window.location.pathname || '/';
+        var isClientApp = path.indexOf('/client/') === 0 || path === '/checkin';
+        var head = document.head;
+
+        function addLink(rel, href, extra) {
+          var el = document.createElement('link');
+          el.rel = rel;
+          el.href = href;
+          el.setAttribute('data-brand-head', 'true');
+          if (extra) {
+            for (var k in extra) el.setAttribute(k, extra[k]);
+          }
+          head.appendChild(el);
+        }
+
+        function addMeta(name, content) {
+          var el = document.createElement('meta');
+          el.name = name;
+          el.content = content;
+          el.setAttribute('data-brand-head', 'true');
+          head.appendChild(el);
+        }
+
+        if (isClientApp) {
+          document.title = 'The Backyard Muay Thai • BKYD';
+          addLink('apple-touch-icon', '/bkyd-apple-touch-icon.png', { sizes: '180x180' });
+          addLink('icon', '/bkyd-favicon-32.png', { type: 'image/png', sizes: '32x32' });
+          addLink('icon', '/bkyd-favicon-64.png', { type: 'image/png', sizes: '64x64' });
+          addMeta('apple-mobile-web-app-title', 'BKYD');
+          addMeta('apple-mobile-web-app-status-bar-style', 'black-translucent');
+
+          var isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+          if (isLocal) {
+            var origin = window.location.origin;
+            var localManifest = {
+              id: path,
+              name: 'The Backyard Muay Thai',
+              short_name: 'BKYD',
+              description: 'The Backyard Muay Thai Member Portal & Class Booking',
+              start_url: origin + path,
+              scope: origin + '/',
+              display: 'standalone',
+              background_color: '#FFFFFF',
+              theme_color: '#0B4550',
+              icons: [
+                { src: origin + '/bkyd-icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+                { src: origin + '/bkyd-icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
+              ]
+            };
+            addLink('manifest', 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(JSON.stringify(localManifest)));
+          } else {
+            addLink('manifest', '/api/manifest.webmanifest?start=' + encodeURIComponent(path));
+          }
+        } else {
+          document.title = 'TrackPoint.app';
+          addLink('apple-touch-icon', '/apple-touch-icon.png', { sizes: '180x180' });
+          addLink('icon', '/favicon-32x32.png', { type: 'image/png', sizes: '32x32' });
+          addLink('icon', '/favicon.png', { type: 'image/png' });
+          addMeta('apple-mobile-web-app-title', 'TrackPoint');
+          addMeta('apple-mobile-web-app-status-bar-style', 'default');
+          addLink('manifest', '/site.webmanifest');
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&display=swap"
       rel="stylesheet"
     />
-    <title>TrackPoint.app</title>
     <!-- Google Identity Services client SDK (NEW!) -->
     <script src="https://accounts.google.com/gsi/client" async defer></script>
   </head>
