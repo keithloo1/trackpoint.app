@@ -1165,8 +1165,38 @@ export default function Dashboard({ session }) {
     }
   };
 
-  // Live cross-device sync listener for notes
+  // Live cross-device sync listener + wake-up refresh for iPad/iPhone PWAs
   useEffect(() => {
+    const refreshCloudNotes = async () => {
+      try {
+        const { data } = await supabase
+          .from('clients')
+          .select('id, notes')
+          .eq('email', 'system_notes@trackpoint.app')
+          .limit(1);
+        if (data && data[0]) {
+          setSystemNotesClientId(data[0].id);
+          const parsed = JSON.parse(data[0].notes || '[]');
+          if (Array.isArray(parsed)) {
+            const sorted = parsed
+              .filter(n => n && n.id)
+              .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
+            setNotes(sorted);
+            const storageKey = `trackpoint_notes_${session?.user?.id || 'default'}`;
+            localStorage.setItem(storageKey, JSON.stringify(sorted));
+          }
+        }
+      } catch (err) {
+        console.error("Error refreshing cloud notes:", err);
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        refreshCloudNotes();
+      }
+    };
+
     const notesChannel = supabase
       .channel('live-notes-sync')
       .on(
@@ -1177,9 +1207,12 @@ export default function Dashboard({ session }) {
             try {
               const cloudNotes = JSON.parse(payload.new.notes || '[]');
               if (Array.isArray(cloudNotes)) {
-                setNotes(cloudNotes);
+                const sorted = cloudNotes
+                  .filter(n => n && n.id)
+                  .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
+                setNotes(sorted);
                 const storageKey = `trackpoint_notes_${session?.user?.id || 'default'}`;
-                localStorage.setItem(storageKey, JSON.stringify(cloudNotes));
+                localStorage.setItem(storageKey, JSON.stringify(sorted));
               }
             } catch (err) {
               console.error("Error updating live notes:", err);
@@ -1189,8 +1222,13 @@ export default function Dashboard({ session }) {
       )
       .subscribe();
 
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
     return () => {
       supabase.removeChannel(notesChannel);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [session?.user?.id]);
 
@@ -2730,45 +2768,23 @@ export default function Dashboard({ session }) {
         let cloudNotes = [];
         if (notesClient.notes) {
           try {
-            cloudNotes = JSON.parse(notesClient.notes);
+            const parsed = JSON.parse(notesClient.notes);
+            if (Array.isArray(parsed)) cloudNotes = parsed;
           } catch(e) {}
         }
-        // Merge cloud notes with local notes (preferring latest by updatedAt or createdAt)
-        const map = new Map();
-        if (Array.isArray(cloudNotes)) {
-          cloudNotes.forEach(n => {
-            if (n && n.id) map.set(n.id, n);
-          });
-        }
-        if (Array.isArray(localNotes)) {
-          localNotes.forEach(n => {
-            if (n && n.id) {
-              const existing = map.get(n.id);
-              if (!existing) {
-                map.set(n.id, n);
-              } else {
-                const exTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
-                const locTime = new Date(n.updatedAt || n.createdAt || 0).getTime();
-                if (locTime > exTime) {
-                  map.set(n.id, n);
-                }
-              }
-            }
-          });
-        }
-        const merged = Array.from(map.values()).sort((a, b) => {
-          const timeA = new Date(a.updatedAt || a.createdAt || 0).getTime();
-          const timeB = new Date(b.updatedAt || b.createdAt || 0).getTime();
-          return timeB - timeA;
-        });
 
-        setNotes(merged);
-        localStorage.setItem(storageKey, JSON.stringify(merged));
+        // Cloud (Supabase) is always the single source of truth so deletions on one
+        // device are NEVER resurrected by stale localStorage cache on another device!
+        const syncedNotes = cloudNotes
+          .filter(n => n && n.id)
+          .sort((a, b) => {
+            const timeA = new Date(a.updatedAt || a.createdAt || 0).getTime();
+            const timeB = new Date(b.updatedAt || b.createdAt || 0).getTime();
+            return timeB - timeA;
+          });
 
-        // If cloud was empty but local had notes, sync them up immediately
-        if ((!cloudNotes || cloudNotes.length === 0) && merged.length > 0) {
-          await supabase.from('clients').update({ notes: JSON.stringify(merged) }).eq('id', notesClient.id);
-        }
+        setNotes(syncedNotes);
+        localStorage.setItem(storageKey, JSON.stringify(syncedNotes));
       } else if (user) {
         const { data: ins, error: insErr } = await supabase.from('clients').insert([{
           trainer_id: user.id,
