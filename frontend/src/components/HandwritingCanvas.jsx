@@ -1,7 +1,8 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import {
   PenTool, Highlighter, Eraser, Undo2, Redo2, Trash2,
-  Maximize2, Minimize2, Hand, Sparkles, Grid, AlignJustify, Square
+  Maximize2, Minimize2, Hand, Sparkles, Grid, AlignJustify, Square,
+  Plus, ChevronUp, ChevronDown
 } from 'lucide-react';
 
 const INK_COLORS = [
@@ -20,14 +21,17 @@ const HIGHLIGHT_COLORS = [
 ];
 
 const STROKE_SIZES = [
-  { id: 'fine', size: 3, label: 'Fine' },
-  { id: 'medium', size: 5.2, label: 'Med' },
-  { id: 'bold', size: 8.5, label: 'Bold' }
+  { id: 'fine', size: 2.6, label: 'Fine' },
+  { id: 'medium', size: 4.5, label: 'Med' },
+  { id: 'bold', size: 7.5, label: 'Bold' }
 ];
 
-// High-resolution Retina canvas backing store for razor-sharp iPad Apple Pencil ink
-const CANVAS_W = 1920;
-const CANVAS_H = 1280;
+// Infinite vertical page constants (1600px logical width, auto-grows vertically as you write!)
+const CANVAS_W = 1600;
+const INITIAL_H = 1100;
+const GROW_STEP_H = 900;
+const MAX_H = 8000;
+const GROW_THRESHOLD = 280;
 
 const isLikelyIPad = () => {
   if (typeof navigator === 'undefined') return false;
@@ -64,31 +68,62 @@ export default function HandwritingCanvas({
   onPaperChange
 }) {
   const canvasRef = useRef(null);
+  const scrollContainerRef = useRef(null);
   const surfaceRef = useRef(null);
+
   const isDrawingRef = useRef(false);
   const activePointerIdRef = useRef(null);
   const activePointerTypeRef = useRef(null);
   const lastPointRef = useRef(null);
   const midPointRef = useRef(null);
-  const lastWidthRef = useRef(5.2);
+  const lastWidthRef = useRef(4.5);
   const preStrokeSnapshotRef = useRef('');
   const hasLoadedInitialRef = useRef(false);
+  const canvasHeightRef = useRef(INITIAL_H);
 
+  // Two-finger scroll & tap-to-undo tracking
+  const twoFingerRef = useRef({
+    active: false,
+    lastY: 0,
+    totalMoved: 0,
+    startTime: 0
+  });
+
+  // Right-edge 1-finger scroll rail drag tracking
+  const railDragRef = useRef({ active: false, lastY: 0 });
+
+  const [canvasHeight, setCanvasHeight] = useState(INITIAL_H);
+  const [viewportWidth, setViewportWidth] = useState(800);
   const [tool, setTool] = useState('pen'); // 'pen' | 'highlighter' | 'eraser'
+  const [lastDrawTool, setLastDrawTool] = useState('pen'); // remembers pen vs highlighter when toggling eraser
   const [inkColor, setInkColor] = useState('#0B4550');
   const [highlightColor, setHighlightColor] = useState('rgba(230, 255, 43, 0.42)');
-  const [strokeSize, setStrokeSize] = useState(5.2);
+  const [strokeSize, setStrokeSize] = useState(4.5);
   const [pencilOnly, setPencilOnly] = useState(() => {
     try {
       const saved = localStorage.getItem('trackpoint_pencil_only');
       if (saved !== null) return saved === 'true';
     } catch (e) {}
-    // Default to Apple Pencil palm rejection ON for iPad users
     return isLikelyIPad();
   });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [history, setHistory] = useState([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
+  const [quickToast, setQuickToast] = useState('');
+
+  const historyRef = useRef([]);
+  const historyIdxRef = useRef(-1);
+  useEffect(() => {
+    historyRef.current = history;
+    historyIdxRef.current = historyIdx;
+  }, [history, historyIdx]);
+
+  const showToast = useCallback((msg) => {
+    setQuickToast(msg);
+    setTimeout(() => {
+      setQuickToast((prev) => (prev === msg ? '' : prev));
+    }, 1100);
+  }, []);
 
   const updatePencilOnly = useCallback((nextVal) => {
     setPencilOnly(nextVal);
@@ -97,76 +132,245 @@ export default function HandwritingCanvas({
     } catch (e) {}
   }, []);
 
+  const selectTool = useCallback((nextTool) => {
+    setTool(nextTool);
+    if (nextTool === 'pen' || nextTool === 'highlighter') {
+      setLastDrawTool(nextTool);
+    }
+  }, []);
+
+  const toggleEraserQuick = useCallback(() => {
+    setTool((curr) => {
+      if (curr === 'eraser') {
+        showToast(lastDrawTool === 'highlighter' ? 'Highlighter' : 'Pen');
+        return lastDrawTool;
+      }
+      showToast('Eraser');
+      return 'eraser';
+    });
+  }, [lastDrawTool, showToast]);
+
+  // Keep canvas display height strictly proportional to logical height (1:1 aspect ratio, zero stretching!)
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [isFullscreen]);
+
+  // Seamlessly grow canvas height downward while preserving 100% of existing ink in the same frame!
+  const growCanvasHeight = useCallback((targetHeight) => {
+    const clamped = Math.min(MAX_H, Math.max(INITIAL_H, Math.round(targetHeight)));
+    if (clamped <= canvasHeightRef.current) return false;
+
+    const canvas = canvasRef.current;
+    if (canvas) {
+      const temp = document.createElement('canvas');
+      temp.width = CANVAS_W;
+      temp.height = canvas.height;
+      temp.getContext('2d').drawImage(canvas, 0, 0);
+
+      canvas.height = clamped;
+      canvas.getContext('2d').drawImage(temp, 0, 0);
+    }
+
+    canvasHeightRef.current = clamped;
+    setCanvasHeight(clamped);
+    return true;
+  }, []);
+
   const pushSnapshot = useCallback((dataUrl) => {
     setHistory((prev) => {
-      const sliced = prev.slice(0, historyIdx + 1);
+      const sliced = prev.slice(0, historyIdxRef.current + 1);
       const next = [...sliced, dataUrl].slice(-25);
+      historyIdxRef.current = next.length - 1;
       setHistoryIdx(next.length - 1);
       return next;
     });
-  }, [historyIdx]);
+  }, []);
 
   const drawDataUrlToCanvas = useCallback((dataUrl) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
-    if (!dataUrl) return;
+    if (!dataUrl) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
     const img = new Image();
     img.onload = () => {
-      ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
-      ctx.drawImage(img, 0, 0, CANVAS_W, CANVAS_H);
+      // Scale proportionally to CANVAS_W so legacy or multi-page notes never distort
+      const scaledH = Math.round((img.naturalHeight / (img.naturalWidth || CANVAS_W)) * CANVAS_W);
+      const neededH = Math.min(MAX_H, Math.max(INITIAL_H, scaledH + 260));
+      if (canvas.height !== neededH) {
+        canvas.height = neededH;
+        canvasHeightRef.current = neededH;
+        setCanvasHeight(neededH);
+      }
+      const freshCtx = canvas.getContext('2d');
+      freshCtx.clearRect(0, 0, CANVAS_W, canvas.height);
+      freshCtx.drawImage(img, 0, 0, CANVAS_W, scaledH);
     };
     img.src = dataUrl;
   }, []);
 
-  // Load initial drawing once
+  // Load initial drawing once (and set initial canvas dimensions imperatively so React re-renders never clear ink!)
   useEffect(() => {
     if (!hasLoadedInitialRef.current) {
       hasLoadedInitialRef.current = true;
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = CANVAS_W;
+        canvas.height = INITIAL_H;
+      }
       drawDataUrlToCanvas(value || '');
       setHistory([value || '']);
       setHistoryIdx(0);
     }
   }, [value, drawDataUrlToCanvas]);
 
-  // CRITICAL iPadOS SAFARI FIX:
-  // Attach native non-passive touch/gesture/selection blockers directly to the writing surface.
-  // Without { passive: false }, resting a palm on iPad triggers iOS text selection ("highlighting"),
-  // magnifying loupe, callout menus, and steals frames from Apple Pencil.
+  // Export trimmed ink image (crops unused blank pages below the lowest stroke to keep saves tiny & fast!)
+  const exportCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return '';
+    const w = CANVAS_W;
+    const h = canvas.height;
+    const ctx = canvas.getContext('2d');
+    const data = ctx.getImageData(0, 0, w, h).data;
+
+    let maxY = -1;
+    // Scan from bottom row upward for fastest detection
+    for (let y = h - 1; y >= 0; y--) {
+      const rowOffset = y * w * 4;
+      for (let x = 0; x < w; x += 2) {
+        if (data[rowOffset + x * 4 + 3] !== 0) {
+          maxY = y;
+          break;
+        }
+      }
+      if (maxY !== -1) break;
+    }
+
+    if (maxY === -1) return '';
+
+    const cropH = Math.min(h, Math.max(INITIAL_H, maxY + 200));
+    if (cropH === h) {
+      return canvas.toDataURL('image/png');
+    }
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = cropH;
+    out.getContext('2d').drawImage(canvas, 0, 0, w, cropH, 0, 0, w, cropH);
+    return out.toDataURL('image/png');
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (historyIdxRef.current <= 0) return;
+    const nextIdx = historyIdxRef.current - 1;
+    const snap = historyRef.current[nextIdx] || '';
+    historyIdxRef.current = nextIdx;
+    setHistoryIdx(nextIdx);
+    drawDataUrlToCanvas(snap);
+    if (onChange) onChange(snap);
+    showToast('Undo');
+  }, [drawDataUrlToCanvas, onChange, showToast]);
+
+  const handleRedo = useCallback(() => {
+    if (historyIdxRef.current >= historyRef.current.length - 1) return;
+    const nextIdx = historyIdxRef.current + 1;
+    const snap = historyRef.current[nextIdx] || '';
+    historyIdxRef.current = nextIdx;
+    setHistoryIdx(nextIdx);
+    drawDataUrlToCanvas(snap);
+    if (onChange) onChange(snap);
+    showToast('Redo');
+  }, [drawDataUrlToCanvas, onChange, showToast]);
+
+  // NATIVE iPadOS TOUCH ENGINE:
+  // • 1-finger / palm touch: blocked (preventDefault) -> ZERO text selection, ZERO accidental scroll, ZERO palm smudge!
+  // • 2-finger drag: smooth infinite vertical scrolling (just like GoodNotes / Procreate)!
+  // • 2-finger quick tap: instant Undo!
   useEffect(() => {
     const surface = surfaceRef.current;
     if (!surface) return;
 
-    const blockNativeTouch = (e) => {
+    const onTouchStart = (e) => {
       if (e.cancelable) e.preventDefault();
+      if (e.touches.length === 2) {
+        const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        twoFingerRef.current = {
+          active: true,
+          lastY: midY,
+          totalMoved: 0,
+          startTime: Date.now()
+        };
+      } else if (e.touches.length > 2) {
+        twoFingerRef.current.active = false;
+      }
     };
+
+    const onTouchMove = (e) => {
+      if (e.cancelable) e.preventDefault();
+      if (e.touches.length === 2 && twoFingerRef.current.active) {
+        const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        const dy = twoFingerRef.current.lastY - midY;
+        const scroller = scrollContainerRef.current;
+        if (scroller) {
+          scroller.scrollTop += dy;
+        }
+        twoFingerRef.current.lastY = midY;
+        twoFingerRef.current.totalMoved += Math.abs(dy);
+      }
+    };
+
+    const onTouchEnd = (e) => {
+      if (e.cancelable) e.preventDefault();
+      if (twoFingerRef.current.active && e.touches.length === 0) {
+        const elapsed = Date.now() - twoFingerRef.current.startTime;
+        const moved = twoFingerRef.current.totalMoved;
+        twoFingerRef.current.active = false;
+        // Quick 2-finger tap -> Undo!
+        if (elapsed < 260 && moved < 14) {
+          handleUndo();
+        }
+      }
+    };
+
     const blockSelection = (e) => {
       e.preventDefault();
     };
 
-    surface.addEventListener('touchstart', blockNativeTouch, { passive: false });
-    surface.addEventListener('touchmove', blockNativeTouch, { passive: false });
-    surface.addEventListener('touchend', blockNativeTouch, { passive: false });
-    surface.addEventListener('touchcancel', blockNativeTouch, { passive: false });
-    surface.addEventListener('gesturestart', blockNativeTouch, { passive: false });
-    surface.addEventListener('gesturechange', blockNativeTouch, { passive: false });
+    surface.addEventListener('touchstart', onTouchStart, { passive: false });
+    surface.addEventListener('touchmove', onTouchMove, { passive: false });
+    surface.addEventListener('touchend', onTouchEnd, { passive: false });
+    surface.addEventListener('touchcancel', onTouchEnd, { passive: false });
+    surface.addEventListener('gesturestart', blockSelection, { passive: false });
+    surface.addEventListener('gesturechange', blockSelection, { passive: false });
     surface.addEventListener('selectstart', blockSelection);
     surface.addEventListener('contextmenu', blockSelection);
 
     return () => {
-      surface.removeEventListener('touchstart', blockNativeTouch);
-      surface.removeEventListener('touchmove', blockNativeTouch);
-      surface.removeEventListener('touchend', blockNativeTouch);
-      surface.removeEventListener('touchcancel', blockNativeTouch);
-      surface.removeEventListener('gesturestart', blockNativeTouch);
-      surface.removeEventListener('gesturechange', blockNativeTouch);
+      surface.removeEventListener('touchstart', onTouchStart);
+      surface.removeEventListener('touchmove', onTouchMove);
+      surface.removeEventListener('touchend', onTouchEnd);
+      surface.removeEventListener('touchcancel', onTouchEnd);
+      surface.removeEventListener('gesturestart', blockSelection);
+      surface.removeEventListener('gesturechange', blockSelection);
       surface.removeEventListener('selectstart', blockSelection);
       surface.removeEventListener('contextmenu', blockSelection);
     };
-  }, [isFullscreen]);
+  }, [handleUndo]);
 
-  // While writing in fullscreen on iPad, lock page selection & scroll completely
+  // Lock page selection & body scroll during fullscreen iPad writing
   useEffect(() => {
     if (!isFullscreen) return;
     const prevOverflow = document.body.style.overflow;
@@ -190,28 +394,12 @@ export default function HandwritingCanvas({
     };
   }, [isFullscreen]);
 
-  const exportCanvas = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return '';
-    const ctx = canvas.getContext('2d');
-    const pixels = ctx.getImageData(0, 0, CANVAS_W, CANVAS_H).data;
-    let hasInk = false;
-    for (let i = 3; i < pixels.length; i += 4) {
-      if (pixels[i] !== 0) {
-        hasInk = true;
-        break;
-      }
-    }
-    return hasInk ? canvas.toDataURL('image/png') : '';
-  }, []);
-
   const getCanvasPoint = (e) => {
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
     const scaleX = CANVAS_W / rect.width;
-    const scaleY = CANVAS_H / rect.height;
+    const scaleY = canvas.height / rect.height;
     const rawPressure = typeof e.pressure === 'number' && e.pressure > 0 ? e.pressure : 0.5;
-    // Gentle, natural Apple Pencil pressure curve (avoids harsh thick/thin jumps)
     const pressureFactor = e.pointerType === 'pen' ? 0.72 + Math.min(1, rawPressure) * 0.55 : 1;
     return {
       x: (e.clientX - rect.left) * scaleX,
@@ -222,14 +410,12 @@ export default function HandwritingCanvas({
 
   const isPalmContact = (e) => {
     if (e.pointerType !== 'touch') return false;
-    // Large contact area on iPad glass = wrist/palm resting on screen
     const w = e.width || 0;
     const h = e.height || 0;
     return w > 28 || h > 28;
   };
 
   const handlePointerDown = (e) => {
-    // Always prevent default browser selection/callout on the canvas
     e.preventDefault();
     e.stopPropagation();
 
@@ -237,19 +423,16 @@ export default function HandwritingCanvas({
       window.getSelection()?.removeAllRanges();
     } catch (err) {}
 
-    // Auto-enable Apple Pencil palm rejection the first time a stylus touches down
     if (e.pointerType === 'pen' && !pencilOnly) {
       updatePencilOnly(true);
     }
 
-    // Strict palm rejection: swallow all touch events in Pencil Only mode,
-    // and also reject large palm contacts even in Touch + Pencil mode
+    // Strict palm rejection
     if (e.pointerType === 'touch' && (pencilOnly || isPalmContact(e))) {
       return;
     }
 
-    // If a real Apple Pencil lands while a stray finger/palm touch was somehow active,
-    // immediately revert that stray touch stroke and prioritize the Apple Pencil!
+    // Prioritize Apple Pencil over any stray finger touch
     if (isDrawingRef.current) {
       if (e.pointerType === 'pen' && activePointerTypeRef.current === 'touch') {
         drawDataUrlToCanvas(preStrokeSnapshotRef.current || '');
@@ -263,8 +446,7 @@ export default function HandwritingCanvas({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    // Remember current snapshot in case a stray touch needs reverting when Pencil lands
-    preStrokeSnapshotRef.current = history[historyIdx] || '';
+    preStrokeSnapshotRef.current = historyRef.current[historyIdxRef.current] || '';
 
     try {
       canvas.setPointerCapture(e.pointerId);
@@ -279,7 +461,6 @@ export default function HandwritingCanvas({
     midPointRef.current = pt;
     lastWidthRef.current = strokeSize * pt.pressureFactor;
 
-    // Draw initial dot for crisp i-dots, periods, and taps
     const ctx = canvas.getContext('2d');
     ctx.save();
     if (tool === 'eraser') {
@@ -313,7 +494,6 @@ export default function HandwritingCanvas({
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
 
-    // Safely read coalesced events (guards against iPadOS Safari zeroed-coordinate bug)
     let rawEvents = [e];
     if (typeof e.getCoalescedEvents === 'function') {
       try {
@@ -349,10 +529,9 @@ export default function HandwritingCanvas({
       const pt = getCanvasPoint(ev);
       const last = lastPointRef.current || pt;
 
-      // Ignore sub-pixel micro-jitter so slow curves stay silky smooth
       const dx = pt.x - last.x;
       const dy = pt.y - last.y;
-      if (dx * dx + dy * dy < 2.2) continue;
+      if (dx * dx + dy * dy < 2.0) continue;
 
       const prevMid = midPointRef.current || last;
       const newMid = { x: (last.x + pt.x) / 2, y: (last.y + pt.y) / 2 };
@@ -362,7 +541,6 @@ export default function HandwritingCanvas({
       } else if (tool === 'highlighter') {
         ctx.lineWidth = strokeSize * 5.2;
       } else {
-        // Exponential width smoothing for natural Apple Notes–like calligraphy feel
         const targetW = strokeSize * pt.pressureFactor;
         const smoothedW = lastWidthRef.current * 0.7 + targetW * 0.3;
         lastWidthRef.current = smoothedW;
@@ -385,12 +563,14 @@ export default function HandwritingCanvas({
     if (e && e.cancelable) e.preventDefault();
     if (!isDrawingRef.current || (e && activePointerIdRef.current !== e.pointerId)) return;
 
-    // Draw final segment to the exact lift-off point so letters don't clip short
+    let finalY = lastPointRef.current?.y || 0;
+
     if (e && lastPointRef.current && midPointRef.current) {
       const canvas = canvasRef.current;
       if (canvas) {
         const ctx = canvas.getContext('2d');
         const pt = getCanvasPoint(e);
+        finalY = Math.max(finalY, pt.y);
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -421,41 +601,50 @@ export default function HandwritingCanvas({
     lastPointRef.current = null;
     midPointRef.current = null;
 
+    // INFINITE PAGE: If you wrote near the bottom edge, seamlessly add +900px of fresh paper!
+    if (finalY > canvasHeightRef.current - GROW_THRESHOLD && canvasHeightRef.current < MAX_H) {
+      const grew = growCanvasHeight(canvasHeightRef.current + GROW_STEP_H);
+      if (grew) showToast('Page extended ↓');
+    }
+
     const exported = exportCanvas();
     pushSnapshot(exported);
     if (onChange) onChange(exported);
-  };
-
-  const handleUndo = () => {
-    if (historyIdx <= 0) return;
-    const nextIdx = historyIdx - 1;
-    const snap = history[nextIdx] || '';
-    setHistoryIdx(nextIdx);
-    drawDataUrlToCanvas(snap);
-    if (onChange) onChange(snap);
-  };
-
-  const handleRedo = () => {
-    if (historyIdx >= history.length - 1) return;
-    const nextIdx = historyIdx + 1;
-    const snap = history[nextIdx] || '';
-    setHistoryIdx(nextIdx);
-    drawDataUrlToCanvas(snap);
-    if (onChange) onChange(snap);
   };
 
   const handleClear = () => {
     if (!window.confirm('Clear this handwritten page?')) return;
     const canvas = canvasRef.current;
     if (canvas) {
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+      canvas.height = INITIAL_H;
+      canvasHeightRef.current = INITIAL_H;
+      setCanvasHeight(INITIAL_H);
+      canvas.getContext('2d').clearRect(0, 0, CANVAS_W, INITIAL_H);
     }
+    if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
     pushSnapshot('');
     if (onChange) onChange('');
   };
 
+  const handleManualExtend = () => {
+    const grew = growCanvasHeight(canvasHeightRef.current + GROW_STEP_H);
+    if (grew) {
+      showToast('More space added ↓');
+      setTimeout(() => {
+        const scroller = scrollContainerRef.current;
+        if (scroller) scroller.scrollBy({ top: 320, behavior: 'smooth' });
+      }, 40);
+    }
+  };
+
+  const scrollByStep = (delta) => {
+    const scroller = scrollContainerRef.current;
+    if (scroller) scroller.scrollBy({ top: delta, behavior: 'smooth' });
+  };
+
   const activeSwatches = tool === 'highlighter' ? HIGHLIGHT_COLORS : INK_COLORS;
+  // Exact 1:1 proportional CSS height so ink never stretches between inline & fullscreen
+  const displayHeightPx = Math.max(420, Math.round((viewportWidth / CANVAS_W) * canvasHeight));
 
   const toolbar = (
     <div
@@ -467,7 +656,7 @@ export default function HandwritingCanvas({
         <div className="flex items-center bg-white p-1 rounded-xl border border-gray-200 gap-1">
           <button
             type="button"
-            onClick={() => setTool('pen')}
+            onClick={() => selectTool('pen')}
             className={`px-2.5 py-1.5 rounded-lg text-xs font-black flex items-center gap-1 transition-all cursor-pointer ${
               tool === 'pen' ? 'bg-[#0B4550] text-[#E6FF2B]' : 'text-[#898A8D] hover:text-[#0B4550]'
             }`}
@@ -478,7 +667,7 @@ export default function HandwritingCanvas({
           </button>
           <button
             type="button"
-            onClick={() => setTool('highlighter')}
+            onClick={() => selectTool('highlighter')}
             className={`px-2.5 py-1.5 rounded-lg text-xs font-black flex items-center gap-1 transition-all cursor-pointer ${
               tool === 'highlighter' ? 'bg-[#0B4550] text-[#E6FF2B]' : 'text-[#898A8D] hover:text-[#0B4550]'
             }`}
@@ -489,7 +678,7 @@ export default function HandwritingCanvas({
           </button>
           <button
             type="button"
-            onClick={() => setTool('eraser')}
+            onClick={() => selectTool('eraser')}
             className={`px-2.5 py-1.5 rounded-lg text-xs font-black flex items-center gap-1 transition-all cursor-pointer ${
               tool === 'eraser' ? 'bg-rose-600 text-white' : 'text-[#898A8D] hover:text-[#0B4550]'
             }`}
@@ -537,6 +726,12 @@ export default function HandwritingCanvas({
             </button>
           ))}
         </div>
+
+        {quickToast && (
+          <span className="px-2.5 py-1 rounded-full bg-[#0B4550] text-[#E6FF2B] text-[10px] font-black animate-in fade-in duration-150">
+            {quickToast}
+          </span>
+        )}
       </div>
 
       {/* Right: Paper, Apple Pencil Palm Rejection, Undo/Redo, Fullscreen */}
@@ -562,7 +757,7 @@ export default function HandwritingCanvas({
           ))}
         </div>
 
-        {/* Palm Rejection Toggle (Apple Pencil Only) */}
+        {/* Palm Rejection Toggle */}
         <button
           type="button"
           onClick={() => updatePencilOnly(!pencilOnly)}
@@ -571,7 +766,7 @@ export default function HandwritingCanvas({
               ? 'bg-[#0B4550] text-[#E6FF2B] border-[#0B4550]'
               : 'bg-white text-[#898A8D] border-gray-200 hover:text-[#0B4550]'
           }`}
-          title="Ignore finger/palm touches so you can rest your hand on your iPad while writing with Apple Pencil"
+          title="Pencil Only ignores palm touches. Use 2 fingers to scroll, 2-finger tap to undo."
         >
           {pencilOnly ? <Sparkles size={13} /> : <Hand size={13} />}
           <span>{pencilOnly ? 'Pencil Only' : 'Touch + Pencil'}</span>
@@ -584,7 +779,7 @@ export default function HandwritingCanvas({
             onClick={handleUndo}
             disabled={historyIdx <= 0}
             className="p-1.5 rounded-lg text-[#0B4550] hover:bg-gray-100 disabled:opacity-30 cursor-pointer"
-            title="Undo"
+            title="Undo (or 2-finger tap)"
           >
             <Undo2 size={14} />
           </button>
@@ -621,39 +816,160 @@ export default function HandwritingCanvas({
     </div>
   );
 
-  // Notice: ZERO text elements inside the writing surface so iPadOS can never highlight anything!
+  // Scrollable infinite viewport with floating thumb Pen⇄Eraser toggle + right-edge scroll controls
   const canvasElement = (
     <div
-      ref={surfaceRef}
-      className={`relative w-full overflow-hidden select-none ${
-        isFullscreen ? 'flex-1' : 'aspect-[3/2] min-h-[300px] max-h-[520px]'
-      } rounded-b-2xl`}
+      className={`relative w-full overflow-hidden select-none rounded-b-2xl ${
+        isFullscreen ? 'flex-1 min-h-0' : 'h-[360px] sm:h-[440px] md:h-[500px]'
+      }`}
       style={{
-        ...getPaperBackgroundStyle(paper),
-        touchAction: 'none',
         WebkitUserSelect: 'none',
         userSelect: 'none',
         WebkitTouchCallout: 'none',
         WebkitTapHighlightColor: 'transparent'
       }}
     >
-      <canvas
-        ref={canvasRef}
-        width={CANVAS_W}
-        height={CANVAS_H}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={finishStroke}
-        onPointerCancel={finishStroke}
-        className="w-full h-full block cursor-crosshair"
+      {/* Scrollable Vertical Infinite Container */}
+      <div
+        ref={scrollContainerRef}
+        className="w-full h-full overflow-y-auto overflow-x-hidden relative"
+        style={{
+          WebkitOverflowScrolling: 'touch',
+          WebkitUserSelect: 'none',
+          userSelect: 'none',
+          WebkitTouchCallout: 'none'
+        }}
+      >
+        <div
+          ref={surfaceRef}
+          className="relative w-full select-none"
+          style={{
+            ...getPaperBackgroundStyle(paper),
+            height: `${displayHeightPx}px`,
+            touchAction: 'none',
+            WebkitUserSelect: 'none',
+            userSelect: 'none',
+            WebkitTouchCallout: 'none',
+            WebkitTapHighlightColor: 'transparent'
+          }}
+        >
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishStroke}
+            onPointerCancel={finishStroke}
+            className="w-full h-full block cursor-crosshair"
+            style={{
+              touchAction: 'none',
+              WebkitUserSelect: 'none',
+              userSelect: 'none',
+              WebkitTouchCallout: 'none',
+              WebkitTapHighlightColor: 'transparent'
+            }}
+          />
+        </div>
+
+        {/* Bottom "+ Add More Space" Footer Strip (outside writing canvas, easy tap) */}
+        {canvasHeight < MAX_H && (
+          <div className="w-full py-3 bg-[#F9F7F2] border-t border-gray-200 flex justify-center">
+            <button
+              type="button"
+              onClick={handleManualExtend}
+              className="px-4 py-1.5 rounded-full bg-white hover:bg-[#0B4550] text-[#0B4550] hover:text-[#E6FF2B] border border-gray-200 text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+            >
+              <Plus size={14} strokeWidth={3} /> Add More Writing Space
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* LEFT-EDGE THUMB QUICK-SWITCH: 1-Tap Pen ⇄ Eraser + Undo (icon-only, zero selectable text!) */}
+      <div
+        className="absolute left-3 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2 select-none"
+        style={{ WebkitUserSelect: 'none', userSelect: 'none', WebkitTouchCallout: 'none' }}
+      >
+        <button
+          type="button"
+          onClick={toggleEraserQuick}
+          className={`w-11 h-11 rounded-2xl shadow-lg border-2 flex items-center justify-center transition-all active:scale-90 cursor-pointer ${
+            tool === 'eraser'
+              ? 'bg-rose-600 text-white border-white'
+              : 'bg-[#0B4550] text-[#E6FF2B] border-white'
+          }`}
+          title="Quick switch Pen ⇄ Eraser"
+          aria-label="Toggle Pen and Eraser"
+        >
+          {tool === 'eraser' ? <Eraser size={19} /> : <PenTool size={19} />}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleUndo}
+          disabled={historyIdx <= 0}
+          className="w-11 h-11 rounded-2xl bg-white/95 text-[#0B4550] border border-gray-200 shadow-md flex items-center justify-center active:scale-90 disabled:opacity-30 transition-all cursor-pointer"
+          title="Undo (or 2-finger tap)"
+          aria-label="Undo"
+        >
+          <Undo2 size={18} />
+        </button>
+      </div>
+
+      {/* RIGHT-EDGE 1-FINGER SCROLL CONTROLS (drag handle or tap Up/Down — palm-safe!) */}
+      <div
+        className="absolute right-2.5 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-1.5 bg-white/90 backdrop-blur-xs border border-gray-200 rounded-full p-1 shadow-md select-none"
         style={{
           touchAction: 'none',
           WebkitUserSelect: 'none',
           userSelect: 'none',
-          WebkitTouchCallout: 'none',
-          WebkitTapHighlightColor: 'transparent'
+          WebkitTouchCallout: 'none'
         }}
-      />
+        onPointerDown={(e) => {
+          if (e.target.closest('button')) return;
+          e.preventDefault();
+          e.stopPropagation();
+          railDragRef.current = { active: true, lastY: e.clientY };
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+        }}
+        onPointerMove={(e) => {
+          if (!railDragRef.current.active) return;
+          e.preventDefault();
+          const dy = e.clientY - railDragRef.current.lastY;
+          railDragRef.current.lastY = e.clientY;
+          if (scrollContainerRef.current) {
+            scrollContainerRef.current.scrollTop += dy * 2.5;
+          }
+        }}
+        onPointerUp={() => {
+          railDragRef.current.active = false;
+        }}
+        onPointerCancel={() => {
+          railDragRef.current.active = false;
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => scrollByStep(-280)}
+          className="w-8 h-8 rounded-full bg-[#F9F7F2] hover:bg-[#0B4550] text-[#0B4550] hover:text-[#E6FF2B] flex items-center justify-center transition-all active:scale-90 cursor-pointer"
+          title="Scroll Up"
+          aria-label="Scroll Up"
+        >
+          <ChevronUp size={16} />
+        </button>
+        <div
+          className="w-1.5 h-8 rounded-full bg-[#0B4550]/25 my-0.5 cursor-ns-resize"
+          title="Drag to scroll page"
+        />
+        <button
+          type="button"
+          onClick={() => scrollByStep(280)}
+          className="w-8 h-8 rounded-full bg-[#F9F7F2] hover:bg-[#0B4550] text-[#0B4550] hover:text-[#E6FF2B] flex items-center justify-center transition-all active:scale-90 cursor-pointer"
+          title="Scroll Down"
+          aria-label="Scroll Down"
+        >
+          <ChevronDown size={16} />
+        </button>
+      </div>
     </div>
   );
 
