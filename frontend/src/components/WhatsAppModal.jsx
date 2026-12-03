@@ -40,7 +40,10 @@ export default function WhatsAppModal({
         bank_account_number: settings?.bank_account_number || ''
       };
 
-      const generated = generateWhatsAppMessage(initialType, mergedData, customTemplates);
+      const generated =
+        initialType === 'custom' && data?.customMessage
+          ? data.customMessage
+          : generateWhatsAppMessage(initialType, mergedData, customTemplates);
       setMessageText(generated);
       setCopied(false);
     }

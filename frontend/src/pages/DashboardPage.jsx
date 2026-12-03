@@ -5,7 +5,7 @@ import {
   Settings, LogOut, Search, Bell,
   ChevronLeft, ChevronRight, ChevronDown, TrendingUp, TrendingDown, ArrowUpRight, RotateCw,
   DollarSign, Download, FileText, Plus, ArrowLeft, Copy, Check, Clock, MapPin, CheckSquare, X, Square, ArrowRight, Save, Trash2, Upload, Minus, LayoutGrid, List, Edit3, Lock, Monitor, Unlock, Sparkles, Send, Bot, MessageSquare, Award, Camera, CreditCard, Eye, EyeOff, User, Wand2,
-  Pin, Cake, AlertCircle, CalendarCheck, Tag, StickyNote, BellRing, CheckCircle2, MessageCircle, Phone, QrCode
+  Pin, Cake, AlertCircle, CalendarCheck, Tag, StickyNote, BellRing, CheckCircle2, MessageCircle, Phone, QrCode, PenTool
 } from 'lucide-react';
 import newLogo from '../assets/logo.svg';
 import Papa from 'papaparse';
@@ -13,6 +13,10 @@ import { AreaChart, Area, BarChart, Bar, Legend, XAxis, YAxis, CartesianGrid, To
 import WhatsAppModal from '../components/WhatsAppModal';
 import StudioQRModal from '../components/StudioQRModal';
 import PortalBroadcastModal from '../components/PortalBroadcastModal';
+import NotesView from '../components/NotesView';
+import NoteEditorModal from '../components/NoteEditorModal';
+import { getPaperBackgroundStyle } from '../components/HandwritingCanvas';
+import { addDaysToDateStr, getCategoryMeta, getColorMeta } from '../lib/notesConfig';
 import { DEFAULT_WHATSAPP_TEMPLATES, TEMPLATE_LABELS, normalizeMalaysianPhone, buildWhatsAppUrl } from '../lib/whatsapp';
 
 // --- Helper Functions ---
@@ -953,6 +957,7 @@ export default function Dashboard({ session }) {
   const [noteSearchQuery, setNoteSearchQuery] = useState('');
   const [noteFilter, setNoteFilter] = useState('all'); // 'all', 'reminders', 'clients', 'pinned'
   const [isNoteEditorOpen, setIsNoteEditorOpen] = useState(false);
+  const [noteEditorInitialMode, setNoteEditorInitialMode] = useState('text');
   const [editingNote, setEditingNote] = useState(null);
   const [noteFormData, setNoteFormData] = useState({
     title: '',
@@ -962,7 +967,13 @@ export default function Dashboard({ session }) {
     isReminder: false,
     reminderDate: '',
     reminderTime: '09:00 AM',
-    isPinned: false
+    reminderDone: false,
+    isPinned: false,
+    category: '',
+    color: 'white',
+    checklist: [],
+    drawing: '',
+    drawingPaper: 'lined'
   });
 
   // --- WHATSAPP AUTOMATION STATES & HELPERS ---
@@ -1183,7 +1194,8 @@ export default function Dashboard({ session }) {
     };
   }, [session?.user?.id]);
 
-  const handleOpenNoteEditor = (note = null, prefillClientId = null) => {
+  const handleOpenNoteEditor = (note = null, prefillClientId = null, mode = 'text') => {
+    setNoteEditorInitialMode(mode || 'text');
     if (note) {
       setEditingNote(note);
       setNoteFormData({
@@ -1194,7 +1206,13 @@ export default function Dashboard({ session }) {
         isReminder: !!note.isReminder,
         reminderDate: note.reminderDate || '',
         reminderTime: note.reminderTime || '09:00 AM',
-        isPinned: !!note.isPinned
+        reminderDone: !!note.reminderDone,
+        isPinned: !!note.isPinned,
+        category: note.category || '',
+        color: note.color || 'white',
+        checklist: Array.isArray(note.checklist) ? note.checklist : [],
+        drawing: note.drawing || '',
+        drawingPaper: note.drawingPaper || 'lined'
       });
     } else {
       let matchedClient = null;
@@ -1210,15 +1228,23 @@ export default function Dashboard({ session }) {
         isReminder: false,
         reminderDate: new Date().toISOString().split('T')[0],
         reminderTime: '09:00 AM',
-        isPinned: false
+        reminderDone: false,
+        isPinned: false,
+        category: prefillClientId ? 'client' : '',
+        color: 'white',
+        checklist: [],
+        drawing: '',
+        drawingPaper: 'lined'
       });
     }
     setIsNoteEditorOpen(true);
   };
 
   const handleSaveNote = () => {
-    if (!noteFormData.title.trim() && !noteFormData.body.trim()) {
-      alert("Please enter a title or note text.");
+    const hasChecklist = Array.isArray(noteFormData.checklist) && noteFormData.checklist.some(i => i.text && i.text.trim());
+    const hasDrawing = Boolean(noteFormData.drawing);
+    if (!noteFormData.title.trim() && !noteFormData.body.trim() && !hasChecklist && !hasDrawing) {
+      alert("Please add a title, note text, checklist item, or handwritten sketch.");
       return;
     }
     const nowIso = new Date().toISOString();
@@ -1228,11 +1254,16 @@ export default function Dashboard({ session }) {
       if (match) clientName = match.name;
     }
 
+    const cleanedChecklist = Array.isArray(noteFormData.checklist)
+      ? noteFormData.checklist.filter(i => i.text && i.text.trim())
+      : [];
+
     let updatedNotes;
     if (editingNote) {
       updatedNotes = notes.map(n => n.id === editingNote.id ? {
         ...n,
         ...noteFormData,
+        checklist: cleanedChecklist,
         clientName,
         updatedAt: nowIso
       } : n);
@@ -1240,6 +1271,7 @@ export default function Dashboard({ session }) {
       const newNote = {
         id: `note-${Date.now()}`,
         ...noteFormData,
+        checklist: cleanedChecklist,
         clientName,
         createdAt: nowIso,
         updatedAt: nowIso
@@ -1269,6 +1301,56 @@ export default function Dashboard({ session }) {
     const updatedNotes = notes.map(n => n.id === noteId ? { ...n, isPinned: !n.isPinned, updatedAt: new Date().toISOString() } : n);
     setNotes(updatedNotes);
     syncNotesToCloud(updatedNotes);
+  };
+
+  const handleToggleReminderDone = (noteId) => {
+    const updatedNotes = notes.map(n => n.id === noteId ? {
+      ...n,
+      reminderDone: !n.reminderDone,
+      updatedAt: new Date().toISOString()
+    } : n);
+    setNotes(updatedNotes);
+    syncNotesToCloud(updatedNotes);
+  };
+
+  const handleSnoozeReminder = (noteId, days = 1) => {
+    const updatedNotes = notes.map(n => n.id === noteId ? {
+      ...n,
+      reminderDate: addDaysToDateStr(n.reminderDate, days),
+      reminderDone: false,
+      updatedAt: new Date().toISOString()
+    } : n);
+    setNotes(updatedNotes);
+    syncNotesToCloud(updatedNotes);
+  };
+
+  const handleToggleChecklistOnCard = (noteId, itemId) => {
+    const updatedNotes = notes.map(n => {
+      if (n.id !== noteId) return n;
+      return {
+        ...n,
+        checklist: (n.checklist || []).map(item => item.id === itemId ? { ...item, done: !item.done } : item),
+        updatedAt: new Date().toISOString()
+      };
+    });
+    setNotes(updatedNotes);
+    syncNotesToCloud(updatedNotes);
+  };
+
+  const handleJumpToClientFromNote = (client) => {
+    if (!client) return;
+    setSelectedClient(client);
+    handleNavigateToPage('Clients');
+  };
+
+  const handleSendNoteToWhatsApp = (client, formattedText) => {
+    if (!client) return;
+    const greeting = `Hey ${client.name || 'there'}! 🥊\n\n${formattedText}`;
+    openWhatsAppModal({
+      client,
+      type: 'custom',
+      data: { client, customMessage: greeting }
+    });
   };
 
   // --- NOTIFICATIONS & MORNING BRIEFING STATES ---
@@ -1412,7 +1494,7 @@ export default function Dashboard({ session }) {
   }, [clients]);
 
   const briefingReminders = useMemo(() => {
-    return (notes || []).filter(n => n && n.isReminder && n.reminderDate && n.reminderDate <= todayDateStr);
+    return (notes || []).filter(n => n && n.isReminder && !n.reminderDone && n.reminderDate && n.reminderDate <= todayDateStr);
   }, [notes, todayDateStr]);
 
   const totalBriefingAlerts = (briefingSchedule?.length || 0) + (briefingBirthdays?.length || 0) + (briefingLowPackages?.length || 0) + (briefingExpiringMemberships?.length || 0) + (briefingReminders?.length || 0);
@@ -6837,6 +6919,15 @@ export default function Dashboard({ session }) {
                   )}
                 </div>
 
+                {/* Quick Note Shortcut (From Anywhere!) */}
+                <button
+                  onClick={() => handleOpenNoteEditor(null, null, 'text')}
+                  className="relative p-2.5 lg:p-3 bg-white rounded-full shadow-sm text-[#898A8D] hover:text-[#0B4550] hover:bg-[#E6FF2B]/30 transition-colors shrink-0 cursor-pointer"
+                  title="Quick Note (Type, Voice, or iPad Handwrite)"
+                >
+                  <StickyNote size={22} />
+                </button>
+
                 {/* Notification Bell */}
                 <button
                   onClick={() => setShowBriefingModal(true)}
@@ -7326,6 +7417,117 @@ export default function Dashboard({ session }) {
                 </div>
               </div>
             </div>
+
+            {/* PINNED STICKY NOTES ON HOME DASHBOARD (Desktop, iPad & Mobile) */}
+            {(() => {
+              const pinnedHomeNotes = (notes || []).filter(n => n && n.isPinned).slice(0, 3);
+              return (
+                <div className="mt-6 bg-white rounded-[2rem] p-5 md:p-6 shadow-sm border border-gray-150">
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                        <Pin size={18} className="fill-amber-600 text-amber-600" />
+                      </div>
+                      <div>
+                        <h3 className="text-lg font-black text-[#0B4550] leading-tight">Pinned Notes</h3>
+                        <p className="text-xs text-[#898A8D] font-medium">Quick access from Home — tap any note or jot a new one</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenNoteEditor(null, null, 'handwrite')}
+                        className="px-3 py-2 rounded-xl bg-[#F9F7F2] hover:bg-[#E6FF2B] text-[#0B4550] border border-gray-200 text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer"
+                      >
+                        <PenTool size={14} /> Handwrite
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenNoteEditor(null, null, 'text')}
+                        className="px-3.5 py-2 rounded-xl bg-[#0B4550] text-[#E6FF2B] text-xs font-black flex items-center gap-1.5 hover:brightness-110 transition-all cursor-pointer"
+                      >
+                        <Plus size={14} strokeWidth={3} /> Quick Note
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActivePage('Notes')}
+                        className="px-3 py-2 rounded-xl text-xs font-bold text-[#898A8D] hover:text-[#0B4550] cursor-pointer"
+                      >
+                        All Notes →
+                      </button>
+                    </div>
+                  </div>
+
+                  {pinnedHomeNotes.length === 0 ? (
+                    <div className="py-5 px-4 rounded-2xl bg-[#F9F7F2] border border-dashed border-gray-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
+                      <p className="text-xs font-bold text-[#898A8D]">
+                        Pin any note (class plan, gym checklist, or handwritten iPad note) to keep it right here on your Home screen.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActivePage('Notes')}
+                        className="px-3.5 py-1.5 rounded-xl bg-white border border-gray-200 text-[#0B4550] text-xs font-black hover:border-[#0B4550] shrink-0 cursor-pointer"
+                      >
+                        Open Notes
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {pinnedHomeNotes.map((n) => {
+                        const cMeta = getColorMeta(n.color);
+                        const cat = getCategoryMeta(n.category);
+                        const checks = Array.isArray(n.checklist) ? n.checklist : [];
+                        const doneCnt = checks.filter(i => i.done).length;
+                        return (
+                          <div
+                            key={n.id}
+                            onClick={() => handleOpenNoteEditor(n)}
+                            className={`${cMeta.cardBg} border ${cMeta.border} rounded-2xl p-4 hover:shadow-md hover:border-[#0B4550]/30 transition-all cursor-pointer flex flex-col justify-between gap-2`}
+                          >
+                            <div>
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <h4 className="font-black text-sm text-[#0B4550] truncate">
+                                  {n.title || (n.drawing ? 'Handwritten Note' : 'Pinned Note')}
+                                </h4>
+                                {cat && (
+                                  <span className="text-[10px] shrink-0" title={cat.label}>{cat.emoji}</span>
+                                )}
+                              </div>
+                              {n.body && (
+                                <p className="text-xs text-[#898A8D] font-medium line-clamp-2 whitespace-pre-line">
+                                  {n.body}
+                                </p>
+                              )}
+                              {n.drawing && (
+                                <div
+                                  className="mt-2 rounded-xl border border-gray-200/70 h-20 overflow-hidden flex items-center justify-center"
+                                  style={getPaperBackgroundStyle(n.drawingPaper || 'lined')}
+                                >
+                                  <img src={n.drawing} alt="Handwritten note" className="w-full h-full object-contain" />
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center justify-between text-[10px] font-bold text-[#898A8D] pt-2 border-t border-gray-200/60">
+                              <span>{formatNoteDate(n.updatedAt)}</span>
+                              <div className="flex items-center gap-1.5">
+                                {checks.length > 0 && (
+                                  <span className="px-2 py-0.5 rounded-full bg-[#0B4550]/10 text-[#0B4550] font-black">
+                                    {doneCnt}/{checks.length} ✓
+                                  </span>
+                                )}
+                                {n.clientName && (
+                                  <span className="truncate max-w-[90px] text-[#0B4550]">{n.clientName}</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </>
         )}
 
@@ -8696,12 +8898,21 @@ export default function Dashboard({ session }) {
                               {notes.filter(n => n.clientId === selectedClient.id).length} note(s) linked to {selectedClient.name}
                             </p>
                           </div>
-                          <button
-                            onClick={() => handleOpenNoteEditor(null, selectedClient.id)}
-                            className="bg-[#0B4550] text-[#E6FF2B] px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
-                          >
-                            <Plus size={15} strokeWidth={3} /> Add Note
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => handleOpenNoteEditor(null, selectedClient.id, 'handwrite')}
+                              className="bg-[#F9F7F2] hover:bg-[#E6FF2B] text-[#0B4550] border border-gray-200 px-3 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer"
+                              title="Handwrite a note for this client with Apple Pencil"
+                            >
+                              <PenTool size={14} /> Handwrite
+                            </button>
+                            <button
+                              onClick={() => handleOpenNoteEditor(null, selectedClient.id, 'text')}
+                              className="bg-[#0B4550] text-[#E6FF2B] px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
+                            >
+                              <Plus size={15} strokeWidth={3} /> Add Note
+                            </button>
+                          </div>
                         </div>
 
                         {notes.filter(n => n.clientId === selectedClient.id).length === 0 ? (
@@ -8725,10 +8936,20 @@ export default function Dashboard({ session }) {
                               >
                                 <div>
                                   <div className="flex justify-between items-start mb-1">
-                                    <h4 className="font-black text-sm text-[#0B4550] truncate">{note.title || 'Untitled Note'}</h4>
+                                    <h4 className="font-black text-sm text-[#0B4550] truncate">{note.title || (note.drawing ? 'Handwritten Note' : 'Untitled Note')}</h4>
                                     {note.isPinned && <Pin size={12} className="text-amber-500 fill-amber-500 shrink-0" />}
                                   </div>
-                                  <p className="text-xs text-[#898A8D] font-medium line-clamp-2">{note.body || 'No text'}</p>
+                                  {note.body && (
+                                    <p className="text-xs text-[#898A8D] font-medium line-clamp-2">{note.body}</p>
+                                  )}
+                                  {note.drawing && (
+                                    <div
+                                      className="mt-2 rounded-xl border border-gray-200/70 h-20 overflow-hidden flex items-center justify-center"
+                                      style={getPaperBackgroundStyle(note.drawingPaper || 'lined')}
+                                    >
+                                      <img src={note.drawing} alt="Handwritten note" className="w-full h-full object-contain" />
+                                    </div>
+                                  )}
                                 </div>
                                 <div className="flex justify-between items-center mt-3 pt-2 border-t border-gray-200/50 text-[10px] text-[#898A8D] font-bold">
                                   <span>{formatNoteDate(note.updatedAt)}</span>
@@ -9883,231 +10104,26 @@ export default function Dashboard({ session }) {
           </div>
         )}
 
-        {/* VIEW: NOTES (APPLE STYLE) */}
+        {/* VIEW: NOTES (APPLE STYLE + IPAD HANDWRITING) */}
         {activePage === 'Notes' && (
-          <div className="animate-in fade-in duration-500 flex flex-col h-full space-y-6">
-            {/* TOP CONTROLS & FILTER TABS */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-4 md:p-6 rounded-[2rem] border border-gray-150 shadow-sm">
-              {/* Category Folder Pills */}
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 md:pb-0">
-                {[
-                  { id: 'all', label: 'All Notes', count: notes.length, icon: <FileText size={16} /> },
-                  { id: 'reminders', label: 'Reminders', count: notes.filter(n => n.isReminder).length, icon: <Clock size={16} /> },
-                  { id: 'clients', label: 'Client Notes', count: notes.filter(n => n.clientId).length, icon: <User size={16} /> },
-                  { id: 'pinned', label: 'Pinned', count: notes.filter(n => n.isPinned).length, icon: <Pin size={16} /> }
-                ].map(tab => (
-                  <button
-                    key={tab.id}
-                    onClick={() => setNoteFilter(tab.id)}
-                    className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-black transition-all whitespace-nowrap cursor-pointer ${noteFilter === tab.id
-                      ? 'bg-[#0B4550] text-[#E6FF2B] shadow-md scale-[1.02]'
-                      : 'bg-[#F9F7F2] text-[#898A8D] hover:text-[#0B4550]'
-                      }`}
-                  >
-                    {tab.icon}
-                    <span>{tab.label}</span>
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${noteFilter === tab.id ? 'bg-white/20 text-white' : 'bg-gray-200/70 text-[#0B4550]'}`}>
-                      {tab.count}
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              {/* Search & New Note CTA */}
-              <div className="flex items-center gap-3">
-                <div className="relative flex-1 md:w-64">
-                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#898A8D]" size={16} />
-                  <input
-                    type="text"
-                    placeholder="Search notes or clients..."
-                    value={noteSearchQuery}
-                    onChange={(e) => setNoteSearchQuery(e.target.value)}
-                    className="w-full bg-[#F9F7F2] border border-gray-150 text-[#0B4550] pl-10 pr-8 py-2.5 rounded-2xl font-bold text-xs outline-none focus:border-[#0B4550]"
-                  />
-                  {noteSearchQuery && (
-                    <button
-                      onClick={() => setNoteSearchQuery('')}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#898A8D] hover:text-[#0B4550]"
-                    >
-                      <X size={14} />
-                    </button>
-                  )}
-                </div>
-
-                <button
-                  onClick={() => handleOpenNoteEditor()}
-                  className="bg-[#0B4550] text-[#E6FF2B] px-5 py-2.5 rounded-2xl font-black text-xs flex items-center gap-2 shadow-md hover:scale-105 active:scale-95 transition-all shrink-0 cursor-pointer"
-                >
-                  <Plus size={16} strokeWidth={3} />
-                  <span>New Note</span>
-                </button>
-              </div>
-            </div>
-
-            {/* NOTES GRID */}
-            {(() => {
-              const query = noteSearchQuery.toLowerCase().trim();
-              const filtered = notes.filter(n => {
-                if (noteFilter === 'reminders' && !n.isReminder) return false;
-                if (noteFilter === 'clients' && !n.clientId) return false;
-                if (noteFilter === 'pinned' && !n.isPinned) return false;
-
-                if (query) {
-                  const matchTitle = (n.title || '').toLowerCase().includes(query);
-                  const matchBody = (n.body || '').toLowerCase().includes(query);
-                  const matchClient = (n.clientName || '').toLowerCase().includes(query);
-                  if (!matchTitle && !matchBody && !matchClient) return false;
-                }
-                return true;
-              });
-
-              if (filtered.length === 0) {
-                return (
-                  <div className="text-center py-20 bg-white rounded-3xl border border-gray-150 shadow-sm flex flex-col items-center justify-center p-8">
-                    <div className="w-16 h-16 rounded-full bg-[#F9F7F2] flex items-center justify-center text-[#0B4550] mb-4">
-                      <FileText size={32} />
-                    </div>
-                    <h3 className="text-2xl font-black text-[#0B4550] mb-1">
-                      {noteSearchQuery ? 'No matching notes found' : 'Your Notes are Empty'}
-                    </h3>
-                    <p className="text-sm font-medium text-[#898A8D] max-w-sm mb-6">
-                      {noteSearchQuery
-                        ? `No notes matching "${noteSearchQuery}". Try a different keyword.`
-                        : 'Capture quick training thoughts, client remarks, and set scheduled reminders just like Apple Notes.'}
-                    </p>
-                    <button
-                      onClick={() => handleOpenNoteEditor()}
-                      className="bg-[#0B4550] text-[#E6FF2B] px-6 py-3 rounded-2xl font-bold text-sm shadow-md hover:scale-105 active:scale-95 transition-all flex items-center gap-2 cursor-pointer"
-                    >
-                      <Plus size={18} strokeWidth={3} /> Create First Note
-                    </button>
-                  </div>
-                );
-              }
-
-              const pinnedNotes = filtered.filter(n => n.isPinned);
-              const otherNotes = filtered.filter(n => !n.isPinned);
-
-              const renderNoteCard = (note) => {
-                const isOverdueReminder = note.isReminder && note.reminderDate && note.reminderDate < todayDateStr;
-                const isTodayReminder = note.isReminder && note.reminderDate && note.reminderDate === todayDateStr;
-
-                return (
-                  <div
-                    key={note.id}
-                    onClick={() => handleOpenNoteEditor(note)}
-                    className="bg-white rounded-3xl p-5 md:p-6 border border-gray-150 shadow-xs hover:shadow-md hover:border-gray-300 transition-all cursor-pointer flex flex-col justify-between group relative overflow-hidden"
-                  >
-                    <div>
-                      {/* Top Bar: Title & Pin Action */}
-                      <div className="flex justify-between items-start gap-2 mb-2">
-                        <h4 className="font-black text-lg text-[#0B4550] leading-snug truncate">
-                          {note.title || 'Untitled Note'}
-                        </h4>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={(e) => handleTogglePinNote(note.id, e)}
-                            className={`p-1.5 rounded-xl transition-all cursor-pointer ${note.isPinned
-                              ? 'text-amber-500 bg-amber-50'
-                              : 'text-gray-300 hover:text-gray-500 hover:bg-gray-100 opacity-0 group-hover:opacity-100'
-                              }`}
-                            title={note.isPinned ? "Unpin note" : "Pin note"}
-                          >
-                            <Pin size={15} className={note.isPinned ? "fill-amber-500" : ""} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteNote(note.id);
-                            }}
-                            className="p-1.5 rounded-xl text-gray-300 hover:text-red-500 hover:bg-red-50 opacity-0 group-hover:opacity-100 transition-all cursor-pointer"
-                            title="Delete note"
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Note snippet preview */}
-                      <p className="text-xs md:text-sm text-[#898A8D] font-medium line-clamp-3 leading-relaxed mb-4">
-                        {note.body || 'No additional text'}
-                      </p>
-                    </div>
-
-                    {/* Metadata & Badges Footer */}
-                    <div className="pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold text-[#898A8D]">
-                      <span className="text-[#898A8D]/80">
-                        {formatNoteDate(note.updatedAt)}
-                      </span>
-
-                      <div className="flex items-center gap-1.5">
-                        {/* Client Tag */}
-                        {note.clientId && (
-                          <span
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const c = clients.find(cl => cl.id === note.clientId);
-                              if (c) setSelectedClient(c);
-                            }}
-                            className="inline-flex items-center gap-1 bg-[#0B4550]/5 text-[#0B4550] hover:bg-[#0B4550]/15 px-2.5 py-1 rounded-full font-black text-[10px] border border-[#0B4550]/10 transition-colors cursor-pointer"
-                            title="View Client Profile"
-                          >
-                            <User size={11} />
-                            <span className="truncate max-w-[100px]">{note.clientName || 'Client'}</span>
-                          </span>
-                        )}
-
-                        {/* Reminder Badge */}
-                        {note.isReminder && note.reminderDate && (
-                          <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-black text-[10px] ${isOverdueReminder
-                            ? 'bg-rose-50 text-rose-600 border border-rose-200'
-                            : isTodayReminder
-                              ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                              : 'bg-gray-100 text-[#0B4550]'
-                            }`}>
-                            <Clock size={11} />
-                            <span>{isTodayReminder ? 'Due Today' : note.reminderDate}</span>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              };
-
-              return (
-                <div className="space-y-8 pb-12">
-                  {/* Pinned section */}
-                  {noteFilter === 'all' && pinnedNotes.length > 0 && (
-                    <div className="space-y-3">
-                      <div className="flex items-center gap-2 px-1 text-xs font-black text-[#898A8D] uppercase tracking-widest">
-                        <Pin size={13} className="text-amber-500 fill-amber-500" />
-                        <span>Pinned ({pinnedNotes.length})</span>
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                        {pinnedNotes.map(renderNoteCard)}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Notes / Unpinned section */}
-                  <div className="space-y-3">
-                    {noteFilter === 'all' && pinnedNotes.length > 0 && (
-                      <div className="flex items-center gap-2 px-1 text-xs font-black text-[#898A8D] uppercase tracking-widest">
-                        <FileText size={13} />
-                        <span>Notes ({otherNotes.length})</span>
-                      </div>
-                    )}
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {(noteFilter === 'all' && pinnedNotes.length > 0 ? otherNotes : filtered).map(renderNoteCard)}
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
+          <NotesView
+            notes={notes}
+            clients={clients}
+            todayDateStr={todayDateStr}
+            noteFilter={noteFilter}
+            setNoteFilter={setNoteFilter}
+            noteSearchQuery={noteSearchQuery}
+            setNoteSearchQuery={setNoteSearchQuery}
+            formatNoteDate={formatNoteDate}
+            onOpenEditor={handleOpenNoteEditor}
+            onTogglePin={handleTogglePinNote}
+            onDelete={handleDeleteNote}
+            onToggleReminderDone={handleToggleReminderDone}
+            onSnoozeReminder={handleSnoozeReminder}
+            onToggleChecklistOnCard={handleToggleChecklistOnCard}
+            onJumpToClient={handleJumpToClientFromNote}
+            onSendNoteWhatsApp={handleSendNoteToWhatsApp}
+          />
         )}
 
         {/* VIEW: PACKAGES */}
@@ -13883,175 +13899,21 @@ export default function Dashboard({ session }) {
         </div>
       )}
 
-      {/* --- APPLE-STYLE NOTE COMPOSER / EDITOR MODAL --- */}
-      {isNoteEditorOpen && (
-        <div className="fixed inset-0 bg-[#0B4550]/40 backdrop-blur-sm z-[110] flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200" onClick={() => setIsNoteEditorOpen(false)}>
-          <div
-            className="bg-white rounded-[2rem] sm:rounded-[2.5rem] w-full max-w-2xl max-h-[92vh] overflow-y-auto p-5 sm:p-8 shadow-2xl flex flex-col relative border border-gray-150 animate-in zoom-in-95 duration-200"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Modal Header */}
-            <div className="flex items-center justify-between pb-4 border-b border-gray-150 mb-4">
-              <button
-                type="button"
-                onClick={() => setIsNoteEditorOpen(false)}
-                className="text-[#898A8D] hover:text-[#0B4550] p-2 bg-[#F9F7F2] rounded-xl transition-colors cursor-pointer"
-                title="Cancel / Close"
-              >
-                <ArrowLeft size={18} />
-              </button>
-
-              <div className="flex items-center gap-2">
-                {/* Pin Button */}
-                <button
-                  type="button"
-                  onClick={() => setNoteFormData(prev => ({ ...prev, isPinned: !prev.isPinned }))}
-                  className={`p-2 rounded-xl transition-all flex items-center gap-1.5 text-xs font-bold cursor-pointer ${noteFormData.isPinned
-                    ? 'bg-amber-100 text-amber-800'
-                    : 'bg-[#F9F7F2] text-[#898A8D] hover:text-[#0B4550]'
-                    }`}
-                  title={noteFormData.isPinned ? "Pinned to top" : "Pin to top"}
-                >
-                  <Pin size={16} className={noteFormData.isPinned ? "fill-amber-600 text-amber-600" : ""} />
-                  <span className="hidden sm:inline">{noteFormData.isPinned ? "Pinned" : "Pin"}</span>
-                </button>
-
-                {/* Delete Button (if existing note) */}
-                {editingNote && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteNote(editingNote.id)}
-                    className="p-2 bg-rose-50 text-rose-600 rounded-xl hover:bg-rose-100 transition-colors cursor-pointer"
-                    title="Delete Note"
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                )}
-
-                {/* Save Note Button */}
-                <button
-                  type="button"
-                  onClick={handleSaveNote}
-                  className="bg-[#0B4550] text-[#E6FF2B] px-5 py-2 rounded-xl font-black text-xs hover:brightness-110 active:scale-95 transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Check size={16} />
-                  <span>Done</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Note Metadata / Timestamps */}
-            <p className="text-[11px] font-bold text-[#898A8D] uppercase tracking-wider mb-3">
-              {editingNote
-                ? `Last modified ${formatNoteDate(editingNote.updatedAt)}`
-                : `New Note • ${new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}`}
-            </p>
-
-            {/* Title Input */}
-            <input
-              type="text"
-              placeholder="Title"
-              value={noteFormData.title}
-              onChange={(e) => setNoteFormData({ ...noteFormData, title: e.target.value })}
-              className="text-2xl sm:text-3xl font-black text-[#0B4550] w-full outline-none placeholder-gray-300 pb-3 border-b border-gray-150 mb-4"
-              autoFocus
-            />
-
-            {/* Options Bar: Client Assignment & Reminder Switch */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 bg-[#F9F7F2] p-3.5 rounded-2xl border border-gray-150">
-              {/* Client Picker */}
-              <div className="flex flex-col gap-1">
-                <label className="text-[10px] font-black uppercase tracking-widest text-[#898A8D] flex items-center gap-1">
-                  <User size={12} /> Assign to Client
-                </label>
-                <select
-                  value={noteFormData.clientId}
-                  onChange={(e) => {
-                    const cId = e.target.value;
-                    const matched = clients.find(cl => cl.id === cId);
-                    setNoteFormData({
-                      ...noteFormData,
-                      clientId: cId,
-                      clientName: matched ? matched.name : ''
-                    });
-                  }}
-                  className="bg-white border border-gray-200 text-[#0B4550] px-3 py-2 rounded-xl text-xs font-bold outline-none cursor-pointer"
-                >
-                  <option value="">No Client (Personal / General Note)</option>
-                  {clients
-                    .slice()
-                    .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
-                    .map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} {c.package ? `(${c.package})` : ''}
-                      </option>
-                    ))}
-                </select>
-              </div>
-
-              {/* Reminder Switch */}
-              <div className="flex flex-col gap-1">
-                <label className="text-[10px] font-black uppercase tracking-widest text-[#898A8D] flex items-center gap-1">
-                  <Clock size={12} /> Reminder
-                </label>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setNoteFormData(prev => ({
-                      ...prev,
-                      isReminder: !prev.isReminder,
-                      reminderDate: prev.reminderDate || todayDateStr
-                    }))}
-                    className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-between cursor-pointer border ${noteFormData.isReminder
-                      ? 'bg-amber-100 text-amber-900 border-amber-300'
-                      : 'bg-white text-[#898A8D] border-gray-200'
-                      }`}
-                  >
-                    <span>{noteFormData.isReminder ? "Reminder Set" : "Add Reminder"}</span>
-                    <span className={`w-3.5 h-3.5 rounded-full border ${noteFormData.isReminder ? "bg-amber-600 border-amber-700" : "bg-gray-200 border-gray-300"}`}></span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Reminder Date & Time Sub-panel */}
-            {noteFormData.isReminder && (
-              <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-2xl mb-4 flex flex-wrap items-center gap-3 animate-in fade-in duration-200">
-                <div className="flex items-center gap-2 flex-1 min-w-[140px]">
-                  <span className="text-[10px] font-black text-amber-800 uppercase tracking-wider">Date:</span>
-                  <input
-                    type="date"
-                    value={noteFormData.reminderDate}
-                    onChange={(e) => setNoteFormData({ ...noteFormData, reminderDate: e.target.value })}
-                    className="bg-white border border-amber-200 rounded-xl px-2.5 py-1.5 text-xs font-bold text-amber-900 outline-none w-full"
-                  />
-                </div>
-                <div className="flex items-center gap-2 flex-1 min-w-[140px]">
-                  <span className="text-[10px] font-black text-amber-800 uppercase tracking-wider">Time:</span>
-                  <input
-                    type="text"
-                    value={noteFormData.reminderTime}
-                    placeholder="09:00 AM"
-                    onChange={(e) => setNoteFormData({ ...noteFormData, reminderTime: e.target.value })}
-                    className="bg-white border border-amber-200 rounded-xl px-2.5 py-1.5 text-xs font-bold text-amber-900 outline-none w-full"
-                  />
-                </div>
-                <p className="text-[10px] text-amber-700 font-semibold w-full">
-                  🔔 You'll receive a notification and morning briefing alert for this item.
-                </p>
-              </div>
-            )}
-
-            {/* Body Textarea */}
-            <textarea
-              placeholder="Write your note here... (Apple Notes style with full rich thoughts, trainee records, etc.)"
-              value={noteFormData.body}
-              onChange={(e) => setNoteFormData({ ...noteFormData, body: e.target.value })}
-              className="w-full flex-1 min-h-[220px] sm:min-h-[280px] text-sm sm:text-base text-[#0B4550] font-medium outline-none resize-none leading-relaxed placeholder-gray-300 pt-1"
-            />
-          </div>
-        </div>
-      )}
+      {/* --- APPLE-STYLE NOTE COMPOSER / EDITOR MODAL (WITH IPAD HANDWRITING) --- */}
+      <NoteEditorModal
+        isOpen={isNoteEditorOpen}
+        onClose={() => setIsNoteEditorOpen(false)}
+        editingNote={editingNote}
+        noteFormData={noteFormData}
+        setNoteFormData={setNoteFormData}
+        clients={clients}
+        todayDateStr={todayDateStr}
+        formatNoteDate={formatNoteDate}
+        onSave={handleSaveNote}
+        onDelete={handleDeleteNote}
+        onSendWhatsApp={handleSendNoteToWhatsApp}
+        initialMode={noteEditorInitialMode}
+      />
 
       {/* --- MORNING BRIEFING & NOTIFICATION CENTER MODAL --- */}
       {showBriefingModal && (
@@ -14336,7 +14198,7 @@ export default function Dashboard({ session }) {
                           <p className="font-bold text-xs text-[#0B4550]">{n.title || 'Untitled Reminder'}</p>
                           <p className="text-[10px] text-[#898A8D] font-medium line-clamp-1">{n.body || 'No description'}</p>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
                           {n.clientName && (
                             <span className="text-[9px] bg-white px-2 py-0.5 rounded-md border border-gray-200 font-bold text-[#0B4550]">
                               {n.clientName}
@@ -14345,6 +14207,28 @@ export default function Dashboard({ session }) {
                           <span className="text-[10px] text-amber-800 font-black bg-amber-100 px-2 py-0.5 rounded-full">
                             {n.reminderDate}
                           </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleReminderDone(n.id);
+                            }}
+                            className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 text-[10px] font-black transition-all cursor-pointer"
+                            title="Mark reminder done"
+                          >
+                            Done ✓
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSnoozeReminder(n.id, 1);
+                            }}
+                            className="px-2 py-1 rounded-lg bg-white hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-black transition-all cursor-pointer"
+                            title="Snooze to tomorrow"
+                          >
+                            +1d
+                          </button>
                         </div>
                       </div>
                     ))}
