@@ -10,7 +10,7 @@
     <script>
       (function () {
         var path = window.location.pathname || '/';
-        var isClientApp = path.indexOf('/client/') === 0 || path === '/checkin';
+        var isClientApp = path.indexOf('/client/') === 0 || path === '/checkin' || path === '/trial';
         var head = document.head;
 
         function addLink(rel, href, extra) {

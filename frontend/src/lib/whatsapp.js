@@ -45,6 +45,7 @@ export const DEFAULT_WHATSAPP_TEMPLATES = {
   inactivity_checkin: `Hey {name}! 👋 Haven't seen you at {gym_name} in a while—hope everything is going well! When are we getting back to the grind? Let me know what day works for you this week! 🥊`,
   birthday: `Happy Birthday {name}! 🎂 Wishing you strength, health and happiness from {gym_name}! Enjoy your special day! 🎉`,
   portal_invite: `Hey {name}! 🥊 Welcome to The Backyard Muay Thai (BKYD)!\n\nHere is your personal link to your BKYD app:\n{portal_link}\n\nUse it to:\n✓ Check your remaining PT & Group sessions\n✓ Book upcoming classes with 1 tap\n✓ Self check-in when you arrive at the gym\n✓ Track your workouts and personal bests\n\nBookmark it or tap 'Add to Home Screen' on your phone so it's always ready! See you on the mats! 🔥`,
+  wrapped_2026: `Hey {name}! 🔥 Your 2026 BKYD Wrapped is LIVE!\n\nSee your total sessions, hours on the mats, longest streak, fighter persona & grab your shareable Instagram Story card:\n{portal_link}\n\nDon't forget to tag @thebackyardmy if you post it to your story! 🥊✨`,
   custom: `Hi {name}! 👋 `
 };
 
@@ -58,6 +59,7 @@ export const TEMPLATE_LABELS = {
   inactivity_checkin: 'Inactivity Check-in',
   birthday: 'Birthday Wish',
   portal_invite: 'BKYD Portal Invite',
+  wrapped_2026: 'BKYD Wrapped 2026',
   custom: 'Custom Message'
 };
 

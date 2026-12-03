@@ -103,6 +103,7 @@ export default function WhatsAppModal({
     'session_reminder',
     'booking_confirmation',
     'portal_invite',
+    'wrapped_2026',
     'low_package',
     'membership_expiry',
     'workout_summary',

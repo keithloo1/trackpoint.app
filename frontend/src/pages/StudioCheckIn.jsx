@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../supabaseClient';
+import { isSystemClient } from '../lib/systemOps';
 import {
   CheckCircle2, Search, Calendar, Clock, MapPin, User, Flame,
   ShieldCheck, ArrowRight, RefreshCw, X, Sparkles, ChevronRight,
@@ -50,12 +51,13 @@ export default function StudioCheckIn() {
         .order('name', { ascending: true });
 
       if (clientsData) {
-        setClients(clientsData);
+        const realClients = clientsData.filter(c => !isSystemClient(c));
+        setClients(realClients);
 
         // Check if phone has remembered client
         const rememberedId = localStorage.getItem('last_bkyd_client_id');
         if (rememberedId) {
-          const match = clientsData.find(c => c.id === rememberedId);
+          const match = realClients.find(c => c.id === rememberedId);
           if (match) setSelectedClient(match);
         }
       }

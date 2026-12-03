@@ -10,6 +10,9 @@ import {
   Filter, Sparkles, Check, Lock, KeyRound, AlertCircle, Share2, ExternalLink, QrCode, Download
 } from 'lucide-react';
 import newLogo from '../assets/logo.svg';
+import BKYDWrappedModal from '../components/BKYDWrappedModal';
+import { computeMemberWrapped, computeStreaksAndMilestones } from '../lib/wrappedStats';
+import { fetchSystemOpsFromCloud, getActiveAnnouncements } from '../lib/systemOps';
 
 // --- COMPREHENSIVE EXERCISE LIBRARY ---
 const EXERCISE_DB = {
@@ -406,6 +409,12 @@ export default function ClientDashboard() {
   const [isPortalCheckingIn, setIsPortalCheckingIn] = useState(false);
   const [portalCheckInSuccess, setPortalCheckInSuccess] = useState(null);
 
+  // BKYD Wrapped 2026, Streaks & Gym Announcements
+  const [showWrappedModal, setShowWrappedModal] = useState(false);
+  const [wrappedStats, setWrappedStats] = useState(null);
+  const [streakInfo, setStreakInfo] = useState(null);
+  const [gymAnnouncements, setGymAnnouncements] = useState([]);
+
   // PWA Install Prompt
   const [showPwaGuide, setShowPwaGuide] = useState(false);
   const [dismissPwa, setDismissPwa] = useState(() => {
@@ -577,6 +586,23 @@ export default function ClientDashboard() {
 
         setLiveSessions(formattedSessions);
         setUpcomingBookings(clientUpcoming);
+
+        // Compute BKYD Wrapped 2026 & Training Streaks/Milestones
+        const sessionsLookup = new Map(sessionsData.map(s => [s.id, s]));
+        const mWrapped = computeMemberWrapped({
+          client: realClient,
+          myBookings,
+          allGymBookings: bookingsData,
+          sessionsMap: sessionsLookup,
+          year: new Date().getFullYear()
+        });
+        setWrappedStats(mWrapped);
+        setStreakInfo(computeStreaksAndMilestones(myBookings));
+
+        // Fetch active Gym Announcements
+        fetchSystemOpsFromCloud().then(({ ops }) => {
+          setGymAnnouncements(getActiveAnnouncements(ops?.announcements || []));
+        }).catch(() => {});
 
           // Calculate sequential invoice numbers chronologically
           const invoiceNumMap = {};
@@ -1929,6 +1955,73 @@ Client Special Requests: ${customPrompt || 'None'}
 
         {activeNav === 'Home' && (
           <>
+            {/* 0. GYM NOTICEBOARD ANNOUNCEMENTS */}
+            {gymAnnouncements.length > 0 && (
+              <div className="mb-4 space-y-2">
+                {gymAnnouncements.map((ann) => (
+                  <div
+                    key={ann.id}
+                    className="bg-white border-l-4 border-[#0B4550] border-y border-r border-gray-150 rounded-2xl p-3.5 sm:p-4 shadow-xs flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 mb-0.5 flex-wrap">
+                        <span className="px-2 py-0.5 rounded-full bg-[#E6FF2B] text-[#0B4550] text-[9px] font-black uppercase tracking-wider">
+                          📣 {ann.tag || 'Gym Notice'}
+                        </span>
+                        <h4 className="text-xs sm:text-sm font-black text-[#0B4550]">{ann.title}</h4>
+                      </div>
+                      {ann.body && (
+                        <p className="text-xs text-[#898A8D] font-medium leading-relaxed">{ann.body}</p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* 0B. BKYD WRAPPED 2026 + STREAKS & MILESTONES BANNER */}
+            {wrappedStats && (
+              <div
+                onClick={() => setShowWrappedModal(true)}
+                className="mb-4 bg-gradient-to-r from-[#072E36] via-[#0B4550] to-[#0E5968] text-white p-4 sm:p-5 rounded-3xl shadow-lg border border-[#E6FF2B]/40 cursor-pointer hover:scale-[1.01] active:scale-[0.99] transition-all relative overflow-hidden group"
+              >
+                <div className="pointer-events-none absolute -right-10 -top-10 w-36 h-36 rounded-full bg-[#E6FF2B]/20 blur-2xl" />
+                <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-12 h-12 rounded-2xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center font-black text-2xl shadow-md shrink-0 group-hover:rotate-6 transition-transform">
+                      🥊
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap mb-0.5">
+                        <span className="text-[10px] font-black uppercase tracking-widest bg-[#E6FF2B] text-[#0B4550] px-2 py-0.5 rounded-full">
+                          BKYD WRAPPED {wrappedStats.year}
+                        </span>
+                        {streakInfo?.currentStreak > 0 && (
+                          <span className="text-[10px] font-black uppercase tracking-wider bg-white/15 text-[#E6FF2B] px-2 py-0.5 rounded-full">
+                            🔥 {streakInfo.currentStreak}-Week Streak
+                          </span>
+                        )}
+                        {streakInfo?.unlockedMilestone > 0 && (
+                          <span className="text-[10px] font-black uppercase tracking-wider bg-white/15 text-white px-2 py-0.5 rounded-full">
+                            🏆 {streakInfo.unlockedMilestone}+ Sessions Club
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-sm sm:text-base font-black text-white leading-tight">
+                        Your {wrappedStats.year} Year on the Mats is Ready!
+                      </h3>
+                      <p className="text-xs text-white/75 font-medium truncate">
+                        Tap to view your sessions, fighter persona & IG Story card ✨
+                      </p>
+                    </div>
+                  </div>
+                  <span className="px-4 py-2 rounded-2xl bg-[#E6FF2B] text-[#0B4550] font-black text-xs uppercase tracking-wider shadow-md shrink-0 text-center">
+                    View Wrapped →
+                  </span>
+                </div>
+              </div>
+            )}
+
             {/* 1. PWA INSTALL BANNER */}
             {!dismissPwa && (
               <div className="mb-4 bg-gradient-to-r from-[#0B4550] to-[#125866] text-white p-3.5 sm:p-4 rounded-3xl flex items-center justify-between shadow-md border border-[#E6FF2B]/30 animate-in slide-in-from-top duration-300">
@@ -4618,6 +4711,14 @@ Client Special Requests: ${customPrompt || 'None'}
             })()}
           </div>
         </div>
+
+        {/* BKYD WRAPPED 2026 INTERACTIVE STORY MODAL */}
+        <BKYDWrappedModal
+          isOpen={showWrappedModal}
+          onClose={() => setShowWrappedModal(false)}
+          stats={wrappedStats}
+          mode="member"
+        />
 
         {/* PWA INSTALL GUIDE MODAL */}
         {showPwaGuide && (

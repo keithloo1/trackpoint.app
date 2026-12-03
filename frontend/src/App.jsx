@@ -5,13 +5,14 @@ import LoginPage from './pages/LoginPage';
 import Dashboard from './pages/DashboardPage';
 import ClientDashboard from './pages/ClientDashboard';
 import StudioCheckIn from './pages/StudioCheckIn';
+import PublicTrialPage from './pages/PublicTrialPage';
 
 function BrandHeadManager() {
   const location = useLocation();
 
   useEffect(() => {
     const path = location.pathname || '/';
-    const isClientApp = path.startsWith('/client/') || path === '/checkin';
+    const isClientApp = path.startsWith('/client/') || path === '/checkin' || path === '/trial';
     const head = document.head;
 
     head.querySelectorAll('[data-brand-head="true"]').forEach((el) => el.remove());
@@ -142,6 +143,9 @@ export default function App() {
 
           {/* 🥊 FRONT-DESK STUDIO CHECK-IN: Scanned by members via QR Code */}
           <Route path="/checkin" element={<StudioCheckIn />} />
+
+          {/* 🥋 PUBLIC IG BIO TRIAL BOOKING PAGE */}
+          <Route path="/trial" element={<PublicTrialPage />} />
 
         </Routes>
       </div>

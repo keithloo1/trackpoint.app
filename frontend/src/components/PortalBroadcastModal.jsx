@@ -5,44 +5,51 @@ import {
   ExternalLink, Sparkles, AlertCircle, ArrowRight, MessageSquare
 } from 'lucide-react';
 import { generateWhatsAppMessage, buildWhatsAppUrl, formatDisplayPhone } from '../lib/whatsapp';
+import { isSystemClient } from '../lib/systemOps';
 
 export default function PortalBroadcastModal({
   isOpen,
   onClose,
   clients = [],
   onClientUpdated,
-  onBroadcastSent
+  onBroadcastSent,
+  customTemplates = {},
+  initialCampaign = 'portal_invite'
 }) {
+  const [campaign, setCampaign] = useState(initialCampaign); // 'portal_invite' | 'wrapped_2026'
   const [searchQuery, setSearchQuery] = useState('');
   const [filterTab, setFilterTab] = useState('not_sent'); // 'not_sent', 'all', 'sent'
   const [copiedId, setCopiedId] = useState(null);
-  const [sentClientIds, setSentClientIds] = useState(new Set());
+  const [sentClientIds, setSentClientIds] = useState({});
 
   if (!isOpen) return null;
 
-  // Active clients only
+  const sentTag = campaign === 'wrapped_2026' ? '---WRAPPED_2026_SENT---' : '---PORTAL_SENT---';
+
+  // Active real clients only (exclude archived & system records)
   const activeClients = useMemo(() => {
-    return (clients || []).filter(c => c && c.status !== 'Archived');
+    return (clients || []).filter(c => c && c.status !== 'Archived' && !isSystemClient(c));
   }, [clients]);
 
-  // Parse portal sent status from client notes + local session overrides
+  // Parse sent status from client notes + local session overrides
   const clientsWithStatus = useMemo(() => {
+    const localSet = sentClientIds[campaign] || new Set();
     return activeClients.map(c => {
       let sentDate = '';
-      if (c.notes && c.notes.includes('---PORTAL_SENT---')) {
+      if (c.notes && c.notes.includes(sentTag)) {
         try {
-          sentDate = c.notes.split('---PORTAL_SENT---')[1].split('---')[0].trim();
+          sentDate = c.notes.split(sentTag)[1].split('---')[0].trim();
         } catch (e) {}
       }
-      const isSent = !!sentDate || sentClientIds.has(c.id);
+      const isSent = !!sentDate || localSet.has(c.id);
       return {
         ...c,
         name: c.name || 'Member',
         isSent,
-        sentDate: sentDate || (sentClientIds.has(c.id) ? 'Today' : '')
+        sentDate: sentDate || (localSet.has(c.id) ? 'Today' : '')
       };
     });
-  }, [activeClients, sentClientIds]);
+  }, [activeClients, sentClientIds, campaign, sentTag]);
 
   // Counts
   const totalCount = clientsWithStatus.length;
@@ -73,18 +80,22 @@ export default function PortalBroadcastModal({
 
   // Mark client as sent in Supabase notes and local state
   const markClientAsSent = async (client) => {
-    setSentClientIds(prev => new Set([...prev, client.id]));
+    setSentClientIds(prev => {
+      const nextSet = new Set(prev[campaign] || []);
+      nextSet.add(client.id);
+      return { ...prev, [campaign]: nextSet };
+    });
 
     const todayStr = new Date().toLocaleDateString('en-CA');
     let rawNotes = client.notes || '';
 
-    if (rawNotes.includes('---PORTAL_SENT---')) {
-      const parts = rawNotes.split('---PORTAL_SENT---');
+    if (rawNotes.includes(sentTag)) {
+      const parts = rawNotes.split(sentTag);
       const before = parts[0];
       const after = parts[1].includes('---') ? '---' + parts[1].split('---').slice(1).join('---') : '';
-      rawNotes = `${before}---PORTAL_SENT---\n${todayStr}\n\n${after}`;
+      rawNotes = `${before}${sentTag}\n${todayStr}\n\n${after}`;
     } else {
-      rawNotes += `\n\n---PORTAL_SENT---\n${todayStr}`;
+      rawNotes += `\n\n${sentTag}\n${todayStr}`;
     }
 
     try {
@@ -100,12 +111,12 @@ export default function PortalBroadcastModal({
   const getClientWhatsAppUrl = (client) => {
     if (!client || !client.phone) return '';
     const portalLink = `${window.location.origin}/client/${client.id}`;
-    const message = generateWhatsAppMessage('portal_invite', {
+    const message = generateWhatsAppMessage(campaign, {
       client,
       name: client.name || 'there',
       portal_link: portalLink,
       gym_name: 'The Backyard Muay Thai'
-    });
+    }, customTemplates);
     return buildWhatsAppUrl(client.phone, message);
   };
 
@@ -146,18 +157,42 @@ export default function PortalBroadcastModal({
         </button>
 
         {/* HEADER */}
-        <div className="mb-6">
+        <div className="mb-4">
           <div className="flex items-center gap-2 mb-1">
             <span className="w-8 h-8 rounded-xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center text-sm shadow-sm font-black">
-              📲
+              {campaign === 'wrapped_2026' ? '🔥' : '📲'}
             </span>
             <h2 className="text-xl sm:text-2xl font-black text-[#0B4550] tracking-tight">
-              Broadcast BKYD App Links
+              {campaign === 'wrapped_2026' ? 'Broadcast BKYD Wrapped 2026' : 'Broadcast BKYD App Links'}
             </h2>
           </div>
-          <p className="text-xs text-gray-500 font-medium">
-            Send members their personalized link to The Backyard Muay Thai web app.
+          <p className="text-xs text-gray-500 font-medium mb-3">
+            {campaign === 'wrapped_2026'
+              ? 'Send every member their 2026 BKYD Wrapped link so they can share their IG Story card!'
+              : 'Send members their personalized link to The Backyard Muay Thai web app.'}
           </p>
+
+          {/* Campaign Switcher */}
+          <div className="flex items-center gap-2 p-1 bg-[#F9F7F2] rounded-2xl border border-gray-200 w-fit">
+            <button
+              type="button"
+              onClick={() => setCampaign('portal_invite')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                campaign === 'portal_invite' ? 'bg-[#0B4550] text-[#E6FF2B] shadow-xs' : 'text-gray-500 hover:text-[#0B4550]'
+              }`}
+            >
+              📲 Portal Invite
+            </button>
+            <button
+              type="button"
+              onClick={() => setCampaign('wrapped_2026')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                campaign === 'wrapped_2026' ? 'bg-[#0B4550] text-[#E6FF2B] shadow-xs' : 'text-gray-500 hover:text-[#0B4550]'
+              }`}
+            >
+              🔥 BKYD Wrapped 2026
+            </button>
+          </div>
         </div>
 
         {/* PROGRESS BANNER */}

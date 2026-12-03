@@ -5,7 +5,7 @@ import {
   Settings, LogOut, Search, Bell,
   ChevronLeft, ChevronRight, ChevronDown, TrendingUp, TrendingDown, ArrowUpRight, RotateCw,
   DollarSign, Download, FileText, Plus, ArrowLeft, Copy, Check, Clock, MapPin, CheckSquare, X, Square, ArrowRight, Save, Trash2, Upload, Minus, LayoutGrid, List, Edit3, Lock, Monitor, Unlock, Sparkles, Send, Bot, MessageSquare, Award, Camera, CreditCard, Eye, EyeOff, User, Wand2,
-  Pin, Cake, AlertCircle, CalendarCheck, Tag, StickyNote, BellRing, CheckCircle2, MessageCircle, Phone, QrCode, PenTool
+  Pin, Cake, AlertCircle, CalendarCheck, Tag, StickyNote, BellRing, CheckCircle2, MessageCircle, Phone, QrCode, PenTool, Megaphone, Flame, Link2
 } from 'lucide-react';
 import newLogo from '../assets/logo.svg';
 import Papa from 'papaparse';
@@ -17,6 +17,20 @@ import NotesView from '../components/NotesView';
 import NoteEditorModal from '../components/NoteEditorModal';
 import { getPaperBackgroundStyle } from '../components/HandwritingCanvas';
 import { addDaysToDateStr, getCategoryMeta, getColorMeta } from '../lib/notesConfig';
+import BKYDWrappedModal from '../components/BKYDWrappedModal';
+import CoachPayoutsPanel from '../components/CoachPayoutsPanel';
+import ExpensesProfitPanel from '../components/ExpensesProfitPanel';
+import RetentionRadarPanel from '../components/RetentionRadarPanel';
+import AnnouncementsModal from '../components/AnnouncementsModal';
+import ClassBlastModal from '../components/ClassBlastModal';
+import { computeGymWrapped } from '../lib/wrappedStats';
+import {
+  DEFAULT_SYSTEM_OPS,
+  isSystemClient,
+  parseSystemOps,
+  saveSystemOpsToCloud,
+  SYSTEM_OPS_EMAIL
+} from '../lib/systemOps';
 import { DEFAULT_WHATSAPP_TEMPLATES, TEMPLATE_LABELS, normalizeMalaysianPhone, buildWhatsAppUrl } from '../lib/whatsapp';
 
 // --- Helper Functions ---
@@ -624,9 +638,16 @@ export default function Dashboard({ session }) {
   const [showUndoPinModal, setShowUndoPinModal] = useState(false);
   const [classSearchQuery, setClassSearchQuery] = useState('');
 
-  // --- BKYD STUDIO QR & BROADCAST MODALS ---
+  // --- BKYD STUDIO QR, BROADCAST, WRAPPED, ANNOUNCEMENTS & OPS ---
   const [showStudioQrModal, setShowStudioQrModal] = useState(false);
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
+  const [broadcastInitialCampaign, setBroadcastInitialCampaign] = useState('portal_invite');
+  const [showGymWrappedModal, setShowGymWrappedModal] = useState(false);
+  const [showAnnouncementsModal, setShowAnnouncementsModal] = useState(false);
+  const [classBlastSession, setClassBlastSession] = useState(null);
+  const [copiedTrialLink, setCopiedTrialLink] = useState(false);
+  const [systemOpsId, setSystemOpsId] = useState(null);
+  const [systemOps, setSystemOps] = useState(DEFAULT_SYSTEM_OPS);
 
   // --- ATTENDANCE SUMMARY MODAL STATES ---
   const [showAttendanceSummaryModal, setShowAttendanceSummaryModal] = useState(false);
@@ -994,6 +1015,41 @@ export default function Dashboard({ session }) {
   const [settingsWhatsAppSelectedType, setSettingsWhatsAppSelectedType] = useState('session_reminder');
   const [whatsAppTemplateSavedMsg, setWhatsAppTemplateSavedMsg] = useState(false);
 
+  const persistSystemOps = async (updater) => {
+    setSystemOps((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      saveSystemOpsToCloud(next, systemOpsId).then((id) => {
+        if (id && !systemOpsId) setSystemOpsId(id);
+      });
+      return next;
+    });
+  };
+
+  const handleSaveAnnouncements = (nextAnnouncements) => {
+    persistSystemOps((prev) => ({ ...prev, announcements: nextAnnouncements }));
+  };
+
+  const handleUpdateCoachRates = (nextRates) => {
+    persistSystemOps((prev) => ({ ...prev, coachRates: nextRates }));
+  };
+
+  const handleAddExpense = (expenseInput) => {
+    const newExp = { id: `exp-${Date.now()}`, ...expenseInput, createdAt: new Date().toISOString() };
+    persistSystemOps((prev) => ({ ...prev, expenses: [newExp, ...(prev.expenses || [])] }));
+  };
+
+  const handleDeleteExpense = (expenseId) => {
+    if (!window.confirm('Delete this expense entry?')) return;
+    persistSystemOps((prev) => ({ ...prev, expenses: (prev.expenses || []).filter(e => e.id !== expenseId) }));
+  };
+
+  const handleCopyTrialLink = () => {
+    const url = `${window.location.origin}/trial`;
+    navigator.clipboard.writeText(url);
+    setCopiedTrialLink(true);
+    setTimeout(() => setCopiedTrialLink(false), 2500);
+  };
+
   const handleUpdateWhatsAppTemplate = (type, newContent) => {
     setCustomWhatsAppTemplates(prev => {
       const updated = { ...prev, [type]: newContent };
@@ -1007,6 +1063,7 @@ export default function Dashboard({ session }) {
   const handleSaveWhatsAppTemplates = () => {
     try {
       localStorage.setItem('trackpoint_whatsapp_templates', JSON.stringify(customWhatsAppTemplates));
+      persistSystemOps((prev) => ({ ...prev, whatsappTemplates: customWhatsAppTemplates }));
       setWhatsAppTemplateSavedMsg(true);
       setTimeout(() => setWhatsAppTemplateSavedMsg(false), 2500);
     } catch(e) {
@@ -1020,6 +1077,7 @@ export default function Dashboard({ session }) {
       try {
         localStorage.setItem('trackpoint_whatsapp_templates', JSON.stringify(updated));
       } catch(e) {}
+      persistSystemOps((opsPrev) => ({ ...opsPrev, whatsappTemplates: updated }));
       return updated;
     });
   };
@@ -2679,7 +2737,18 @@ export default function Dashboard({ session }) {
       if (clientData) {
         await loadSystemSettings(clientData);
         await loadSystemNotes(clientData);
-        const normalClients = clientData.filter(c => c.email !== 'system_settings@trackpoint.app' && c.email !== 'system_notes@trackpoint.app');
+        const opsRow = clientData.find(c => c.email === SYSTEM_OPS_EMAIL);
+        if (opsRow) {
+          setSystemOpsId(opsRow.id);
+          const parsedOps = parseSystemOps(opsRow.notes);
+          setSystemOps(parsedOps);
+          if (parsedOps.whatsappTemplates) {
+            const mergedTpls = { ...DEFAULT_WHATSAPP_TEMPLATES, ...parsedOps.whatsappTemplates };
+            setCustomWhatsAppTemplates(mergedTpls);
+            try { localStorage.setItem('trackpoint_whatsapp_templates', JSON.stringify(mergedTpls)); } catch(e) {}
+          }
+        }
+        const normalClients = clientData.filter(c => !isSystemClient(c));
         processedClients = normalClients.map(mapClientWithAddress);
         setClients(processedClients);
         cleanUpAccidentalPackages(normalClients);
@@ -2836,7 +2905,12 @@ export default function Dashboard({ session }) {
     if (data) {
       await loadSystemSettings(data);
       await loadSystemNotes(data);
-      const normalClients = data.filter(c => c.email !== 'system_settings@trackpoint.app' && c.email !== 'system_notes@trackpoint.app');
+      const opsRow = data.find(c => c.email === SYSTEM_OPS_EMAIL);
+      if (opsRow) {
+        setSystemOpsId(opsRow.id);
+        setSystemOps(parseSystemOps(opsRow.notes));
+      }
+      const normalClients = data.filter(c => !isSystemClient(c));
       setClients(normalClients.map(mapClientWithAddress));
       cleanUpAccidentalPackages(normalClients);
     }
@@ -6587,6 +6661,20 @@ export default function Dashboard({ session }) {
                 </div>
               )}
 
+              {/* Quick-Blast Class Attendees */}
+              {(selectedSession.attendees || []).length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileRosterDrawer(false);
+                    setClassBlastSession(selectedSession);
+                  }}
+                  className="w-full py-3.5 bg-[#25D366] text-white font-black rounded-2xl text-xs flex justify-center items-center gap-2 shadow-sm"
+                >
+                  <MessageSquare size={16} /> Message Class Attendees ({selectedSession.attendees.length})
+                </button>
+              )}
+
               {/* Edit / Cancel Class */}
               <div className="flex gap-3 border-t border-gray-100 pt-5 mt-2">
                 <button
@@ -6656,6 +6744,8 @@ export default function Dashboard({ session }) {
             <NavItem icon={<Package size={28} />} label="Packages" isActive={activePage === 'Packages'} onClick={() => setActivePage('Packages')} />
             <NavItem icon={<Monitor size={28} />} label="Class Mode" isActive={activePage === 'ClassMode'} onClick={() => setActivePage('ClassMode')} />
             <NavItem icon={<QrCode size={28} />} label="QR Check-In" isActive={false} onClick={() => setShowStudioQrModal(true)} />
+            <NavItem icon={<Megaphone size={28} />} label="Noticeboard" isActive={false} onClick={() => setShowAnnouncementsModal(true)} />
+            <NavItem icon={<Flame size={28} />} label="BKYD Wrapped" isActive={false} onClick={() => setShowGymWrappedModal(true)} />
           </nav>
 
           <div className="px-4 pb-6 space-y-1 mt-6">
@@ -7434,6 +7524,83 @@ export default function Dashboard({ session }) {
               </div>
             </div>
 
+            {/* BKYD WRAPPED 2026 & STUDIO QUICK ACTIONS STRIP */}
+            <div className="mt-6 grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* Gym Wrapped 2026 Card */}
+              <div
+                onClick={() => setShowGymWrappedModal(true)}
+                className="bg-gradient-to-r from-[#072E36] via-[#0B4550] to-[#0E5968] text-white rounded-[2rem] p-5 shadow-md border border-[#E6FF2B]/35 cursor-pointer hover:scale-[1.01] transition-all flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#E6FF2B] text-[#0B4550] text-[9px] font-black uppercase tracking-widest mb-1.5">
+                    🔥 Trending Now
+                  </span>
+                  <h4 className="text-lg font-black text-white leading-tight">BKYD Wrapped {new Date().getFullYear()}</h4>
+                  <p className="text-xs text-white/75 font-medium mt-0.5">View gym recap & IG Story card for @thebackyardmy</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setBroadcastInitialCampaign('wrapped_2026');
+                    setShowBroadcastModal(true);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-[#E6FF2B] text-[#0B4550] text-[11px] font-black shrink-0 hover:brightness-105 cursor-pointer"
+                  title="Broadcast Wrapped to all members"
+                >
+                  Blast Members
+                </button>
+              </div>
+
+              {/* Public IG Bio Trial Link Card */}
+              <div className="bg-white rounded-[2rem] p-5 shadow-sm border border-gray-150 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-black uppercase tracking-widest mb-1.5">
+                    🥋 IG Bio Lead Link
+                  </span>
+                  <h4 className="text-base font-black text-[#0B4550] leading-tight">Public Trial Page (/trial)</h4>
+                  <p className="text-xs text-[#898A8D] font-medium mt-0.5 truncate">Drop in @thebackyardmy bio to auto-capture leads</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyTrialLink}
+                  className="px-3.5 py-2.5 rounded-xl bg-[#0B4550] text-[#E6FF2B] text-xs font-black flex items-center gap-1.5 shrink-0 hover:brightness-110 cursor-pointer"
+                >
+                  {copiedTrialLink ? <Check size={14} /> : <Link2 size={14} />}
+                  <span>{copiedTrialLink ? 'Copied!' : 'Copy Link'}</span>
+                </button>
+              </div>
+
+              {/* Gym Noticeboard Card */}
+              <div
+                onClick={() => setShowAnnouncementsModal(true)}
+                className="bg-white rounded-[2rem] p-5 shadow-sm border border-gray-150 hover:border-[#0B4550]/30 cursor-pointer transition-all flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <span className="inline-block px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[9px] font-black uppercase tracking-widest mb-1.5">
+                    📣 Member Portal
+                  </span>
+                  <h4 className="text-base font-black text-[#0B4550] leading-tight">Gym Noticeboard</h4>
+                  <p className="text-xs text-[#898A8D] font-medium mt-0.5">
+                    {(systemOps.announcements || []).length} active announcement{(systemOps.announcements || []).length === 1 ? '' : 's'} live
+                  </p>
+                </div>
+                <span className="px-3.5 py-2 rounded-xl bg-[#F9F7F2] text-[#0B4550] border border-gray-200 text-xs font-black shrink-0">
+                  Manage →
+                </span>
+              </div>
+            </div>
+
+            {/* RETENTION RADAR ("GHOSTING MEMBERS") */}
+            <div className="mt-6">
+              <RetentionRadarPanel
+                clients={clients}
+                sessions={sessions}
+                onNudgeClient={handleSendWhatsAppInactivity}
+                onSelectClient={handleJumpToClientFromNote}
+              />
+            </div>
+
             {/* PINNED STICKY NOTES ON HOME DASHBOARD (Desktop, iPad & Mobile) */}
             {(() => {
               const pinnedHomeNotes = (notes || []).filter(n => n && n.isPinned).slice(0, 3);
@@ -7859,6 +8026,27 @@ export default function Dashboard({ session }) {
                       ))}
                   </div>
                 )}
+              </div>
+
+              {/* GYM EXPENSES & TRUE NET PROFIT */}
+              <div className="mt-8">
+                <ExpensesProfitPanel
+                  transactions={transactions}
+                  expenses={systemOps.expenses || []}
+                  onAddExpense={handleAddExpense}
+                  onDeleteExpense={handleDeleteExpense}
+                />
+              </div>
+
+              {/* MULTI-COACH PAYOUT & CLASS TRACKER */}
+              <div className="mt-8">
+                <CoachPayoutsPanel
+                  sessions={sessions}
+                  coaches={scheduleSettings?.coaches || []}
+                  coachRates={systemOps.coachRates || {}}
+                  onUpdateCoachRates={handleUpdateCoachRates}
+                  onLogExpense={handleAddExpense}
+                />
               </div>
             </div>
           )
@@ -9979,6 +10167,15 @@ export default function Dashboard({ session }) {
                               </div>
                             ) : (
                               <>
+                                <div className="flex justify-end mb-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => setClassBlastSession(selectedSession)}
+                                    className="px-3.5 py-2 rounded-xl bg-[#25D366] hover:brightness-105 text-white text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+                                  >
+                                    <MessageSquare size={14} /> Message All Attendees ({selectedSession.attendees.length})
+                                  </button>
+                                </div>
                                 <div className="space-y-3 mb-4">
                                   {selectedSession.attendees.map((attendee, attIdx) => (
                                     <div key={attendee.booking_id || `att-${attendee.client_id}-${attIdx}`} className="flex items-center gap-4 p-3 rounded-2xl bg-gray-50 border border-gray-100 hover:border-[#0B4550] transition-colors">
@@ -14459,13 +14656,43 @@ export default function Dashboard({ session }) {
         onClose={() => setShowStudioQrModal(false)}
       />
 
-      {/* --- RAPID PORTAL LINK BROADCAST HUB --- */}
+      {/* --- RAPID PORTAL LINK & WRAPPED BROADCAST HUB --- */}
       <PortalBroadcastModal
+        key={broadcastInitialCampaign + String(showBroadcastModal)}
         isOpen={showBroadcastModal}
-        onClose={() => setShowBroadcastModal(false)}
+        onClose={() => {
+          setShowBroadcastModal(false);
+          setBroadcastInitialCampaign('portal_invite');
+        }}
         clients={clients}
         userProfile={settingsForm}
+        customTemplates={customWhatsAppTemplates}
+        initialCampaign={broadcastInitialCampaign}
         onBroadcastSent={fetchClients}
+      />
+
+      {/* --- BKYD GYM-WIDE WRAPPED 2026 (COACH EDITION) --- */}
+      <BKYDWrappedModal
+        isOpen={showGymWrappedModal}
+        onClose={() => setShowGymWrappedModal(false)}
+        stats={showGymWrappedModal ? computeGymWrapped({ clients, sessions, year: new Date().getFullYear() }) : null}
+        mode="gym"
+      />
+
+      {/* --- BKYD GYM NOTICEBOARD / ANNOUNCEMENTS MANAGER --- */}
+      <AnnouncementsModal
+        isOpen={showAnnouncementsModal}
+        onClose={() => setShowAnnouncementsModal(false)}
+        announcements={systemOps.announcements || []}
+        onSaveAnnouncements={handleSaveAnnouncements}
+      />
+
+      {/* --- CLASS ROSTER WHATSAPP QUICK-BLAST MODAL --- */}
+      <ClassBlastModal
+        isOpen={Boolean(classBlastSession)}
+        onClose={() => setClassBlastSession(null)}
+        session={classBlastSession}
+        clients={clients}
       />
 
       {showMobileRosterDrawer && renderMobileRosterDrawer()}
