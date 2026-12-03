@@ -648,6 +648,7 @@ export default function Dashboard({ session }) {
   const [copiedTrialLink, setCopiedTrialLink] = useState(false);
   const [systemOpsId, setSystemOpsId] = useState(null);
   const [systemOps, setSystemOps] = useState(DEFAULT_SYSTEM_OPS);
+  const [revenueSubTab, setRevenueSubTab] = useState('sales'); // 'sales' | 'expenses' | 'payouts'
 
   // --- ATTENDANCE SUMMARY MODAL STATES ---
   const [showAttendanceSummaryModal, setShowAttendanceSummaryModal] = useState(false);
@@ -7737,6 +7738,53 @@ export default function Dashboard({ session }) {
             </div>
           ) : (
             <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
+              {/* REVENUE SUB-PAGE SWITCHER */}
+              <div className="flex items-center gap-2 bg-white p-1.5 rounded-2xl border border-gray-150 shadow-sm mb-6 overflow-x-auto no-scrollbar w-full sm:w-fit">
+                {[
+                  { id: 'sales', label: '💰 Sales & Invoices' },
+                  { id: 'expenses', label: '🧾 Expenses & Net Profit' },
+                  { id: 'payouts', label: '🥊 Coach Payouts' }
+                ].map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setRevenueSubTab(sub.id)}
+                    className={`px-4 py-2.5 rounded-xl text-xs sm:text-sm font-black transition-all whitespace-nowrap cursor-pointer ${
+                      revenueSubTab === sub.id
+                        ? 'bg-[#0B4550] text-[#E6FF2B] shadow-md'
+                        : 'text-[#898A8D] hover:text-[#0B4550] hover:bg-[#F9F7F2]'
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+
+              {revenueSubTab === 'expenses' && (
+                <div className="animate-in fade-in duration-200 pb-10">
+                  <ExpensesProfitPanel
+                    transactions={transactions}
+                    expenses={systemOps.expenses || []}
+                    onAddExpense={handleAddExpense}
+                    onDeleteExpense={handleDeleteExpense}
+                  />
+                </div>
+              )}
+
+              {revenueSubTab === 'payouts' && (
+                <div className="animate-in fade-in duration-200 pb-10">
+                  <CoachPayoutsPanel
+                    sessions={sessions}
+                    coaches={scheduleSettings?.coaches || []}
+                    coachRates={systemOps.coachRates || {}}
+                    onUpdateCoachRates={handleUpdateCoachRates}
+                    onLogExpense={handleAddExpense}
+                  />
+                </div>
+              )}
+
+              {revenueSubTab === 'sales' && (
+                <>
               <div className="flex flex-col md:flex-row md:justify-between items-start md:items-center gap-4 md:gap-0 mb-8">
                 {/* NEW: Backlog Button */}
                 <button
@@ -8027,27 +8075,8 @@ export default function Dashboard({ session }) {
                   </div>
                 )}
               </div>
-
-              {/* GYM EXPENSES & TRUE NET PROFIT */}
-              <div className="mt-8">
-                <ExpensesProfitPanel
-                  transactions={transactions}
-                  expenses={systemOps.expenses || []}
-                  onAddExpense={handleAddExpense}
-                  onDeleteExpense={handleDeleteExpense}
-                />
-              </div>
-
-              {/* MULTI-COACH PAYOUT & CLASS TRACKER */}
-              <div className="mt-8">
-                <CoachPayoutsPanel
-                  sessions={sessions}
-                  coaches={scheduleSettings?.coaches || []}
-                  coachRates={systemOps.coachRates || {}}
-                  onUpdateCoachRates={handleUpdateCoachRates}
-                  onLogExpense={handleAddExpense}
-                />
-              </div>
+                </>
+              )}
             </div>
           )
         )}

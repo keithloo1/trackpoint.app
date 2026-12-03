@@ -1,6 +1,9 @@
 import React, { useState, useMemo } from 'react';
-import { Users, DollarSign, Copy, Check, PlusCircle, Calendar, Settings2 } from 'lucide-react';
+import { Users, DollarSign, Copy, Check, PlusCircle, Calendar, Settings2, ChevronDown, ChevronUp } from 'lucide-react';
 import { extractCoachFromSession } from '../lib/wrappedStats';
+
+const DEFAULT_THRESHOLD = 5;
+const DEFAULT_EXTRA_HEAD_BONUS = 10;
 
 export default function CoachPayoutsPanel({
   sessions = [],
@@ -14,6 +17,7 @@ export default function CoachPayoutsPanel({
   const [selectedMonth, setSelectedMonth] = useState(defaultMonth);
   const [editingRates, setEditingRates] = useState(false);
   const [copiedCoach, setCopiedCoach] = useState('');
+  const [expandedCoach, setExpandedCoach] = useState('');
 
   // Discover all coaches from settings + selected month sessions
   const coachStats = useMemo(() => {
@@ -26,11 +30,29 @@ export default function CoachPayoutsPanel({
     const ensureCoach = (name) => {
       const clean = (name || 'Coach Keith').trim();
       if (!statsMap[clean]) {
+        const savedRate = coachRates[clean] || {};
+        const threshold =
+          savedRate.bonusThreshold !== undefined && savedRate.bonusThreshold !== ''
+            ? Number(savedRate.bonusThreshold)
+            : DEFAULT_THRESHOLD;
+        const perStudent =
+          savedRate.perStudent !== undefined && savedRate.perStudent !== ''
+            ? Number(savedRate.perStudent)
+            : DEFAULT_EXTRA_HEAD_BONUS;
+
         statsMap[clean] = {
           name: clean,
           groupClasses: 0,
           groupAttendees: 0,
-          ptSessions: 0
+          extraHeads: 0,
+          ptSessions: 0,
+          classDetails: [],
+          rate: {
+            groupFlat: Number(savedRate.groupFlat) || 0,
+            bonusThreshold: threshold,
+            perStudent,
+            ptRate: Number(savedRate.ptRate) || 0
+          }
         };
       }
       return statsMap[clean];
@@ -49,21 +71,45 @@ export default function CoachPayoutsPanel({
 
       if (isPt) {
         entry.ptSessions += 1;
+        entry.classDetails.push({
+          id: s.id,
+          date: s.date,
+          time: s.time,
+          title: s.title,
+          isPt: true,
+          attendees: activeAttendees,
+          extraHeads: 0,
+          pay: entry.rate.ptRate
+        });
       } else {
+        const extra = Math.max(0, activeAttendees - entry.rate.bonusThreshold);
+        const classPay = entry.rate.groupFlat + extra * entry.rate.perStudent;
         entry.groupClasses += 1;
         entry.groupAttendees += activeAttendees;
+        entry.extraHeads += extra;
+        entry.classDetails.push({
+          id: s.id,
+          date: s.date,
+          time: s.time,
+          title: s.title,
+          isPt: false,
+          attendees: activeAttendees,
+          extraHeads: extra,
+          pay: classPay
+        });
       }
     });
 
     return Object.values(statsMap).map((c) => {
-      const rate = coachRates[c.name] || { groupFlat: 0, perStudent: 0, ptRate: 0 };
-      const groupPay = c.groupClasses * (Number(rate.groupFlat) || 0);
-      const headcountPay = c.groupAttendees * (Number(rate.perStudent) || 0);
-      const ptPay = c.ptSessions * (Number(rate.ptRate) || 0);
+      const groupPay = c.groupClasses * c.rate.groupFlat;
+      const extraHeadPay = c.extraHeads * c.rate.perStudent;
+      const ptPay = c.ptSessions * c.rate.ptRate;
       return {
         ...c,
-        rate,
-        totalPayout: groupPay + headcountPay + ptPay
+        groupPay,
+        extraHeadPay,
+        ptPay,
+        totalPayout: groupPay + extraHeadPay + ptPay
       };
     });
   }, [sessions, coaches, coachRates, selectedMonth]);
@@ -72,12 +118,14 @@ export default function CoachPayoutsPanel({
 
   const handleRateChange = (coachName, field, val) => {
     const num = val === '' ? 0 : Math.max(0, parseFloat(val) || 0);
+    const prev = coachRates[coachName] || {};
     const updated = {
       ...coachRates,
       [coachName]: {
-        groupFlat: coachRates[coachName]?.groupFlat || 0,
-        perStudent: coachRates[coachName]?.perStudent || 0,
-        ptRate: coachRates[coachName]?.ptRate || 0,
+        groupFlat: prev.groupFlat ?? 0,
+        bonusThreshold: prev.bonusThreshold ?? DEFAULT_THRESHOLD,
+        perStudent: prev.perStudent ?? DEFAULT_EXTRA_HEAD_BONUS,
+        ptRate: prev.ptRate ?? 0,
         [field]: num
       }
     };
@@ -88,8 +136,9 @@ export default function CoachPayoutsPanel({
     const text = [
       `🥊 BKYD Coach Payout Summary (${selectedMonth})`,
       `Coach: ${c.name}`,
-      `• Group Classes: ${c.groupClasses} (${c.groupAttendees} attendees)`,
-      `• 1-on-1 PT Sessions: ${c.ptSessions}`,
+      `• Group Classes: ${c.groupClasses} (${c.groupAttendees} total attendees)`,
+      `• Extra Head Bonus (>${c.rate.bonusThreshold} students @ RM ${c.rate.perStudent}/head): ${c.extraHeads} extra heads (+RM ${c.extraHeadPay.toFixed(2)})`,
+      `• 1-on-1 PT Sessions: ${c.ptSessions} (RM ${c.ptPay.toFixed(2)})`,
       `• Total Payout: RM ${c.totalPayout.toFixed(2)}`
     ].join('\n');
     navigator.clipboard.writeText(text);
@@ -106,7 +155,7 @@ export default function CoachPayoutsPanel({
     onLogExpense({
       date: `${selectedMonth}-28`,
       category: 'Coach Payouts',
-      description: `${c.name} Payout (${selectedMonth} — ${c.groupClasses} Group, ${c.ptSessions} PT)`,
+      description: `${c.name} Payout (${selectedMonth} — ${c.groupClasses} Group, ${c.extraHeads} extra heads >${c.rate.bonusThreshold}, ${c.ptSessions} PT)`,
       amount: c.totalPayout
     });
     alert(`Logged RM ${c.totalPayout.toFixed(2)} payout for ${c.name} into Gym Expenses!`);
@@ -122,7 +171,7 @@ export default function CoachPayoutsPanel({
             <span>Multi-Coach Payout Tracker</span>
           </h3>
           <p className="text-xs text-[#898A8D] font-medium mt-0.5">
-            Auto-calculated from live classes, attendance headcounts, and 1-on-1 PTs.
+            Base class rate + <span className="text-[#0B4550] font-black">RM {DEFAULT_EXTRA_HEAD_BONUS}/head after {DEFAULT_THRESHOLD} students</span> per class + 1-on-1 PT rate.
           </p>
         </div>
 
@@ -169,92 +218,154 @@ export default function CoachPayoutsPanel({
 
       {/* Per-Coach Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {coachStats.map((c) => (
-          <div
-            key={c.name}
-            className="bg-[#F9F7F2] rounded-2xl p-4 border border-gray-150 flex flex-col justify-between gap-3"
-          >
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-3">
-                <h4 className="font-black text-base text-[#0B4550] truncate">{c.name}</h4>
-                <span className="text-sm font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full shrink-0">
-                  RM {c.totalPayout.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                </span>
+        {coachStats.map((c) => {
+          const isExpanded = expandedCoach === c.name;
+          return (
+            <div
+              key={c.name}
+              className="bg-[#F9F7F2] rounded-2xl p-4 border border-gray-150 flex flex-col justify-between gap-3"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <h4 className="font-black text-base text-[#0B4550] truncate">{c.name}</h4>
+                  <span className="text-sm font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full shrink-0">
+                    RM {c.totalPayout.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+
+                {/* Active rate formula summary pill */}
+                <p className="text-[10px] font-bold text-[#898A8D] mb-3">
+                  RM {c.rate.groupFlat}/class • +RM {c.rate.perStudent}/head after {c.rate.bonusThreshold} • RM {c.rate.ptRate}/PT
+                </p>
+
+                <div className="grid grid-cols-3 gap-2 text-center mb-3">
+                  <div className="bg-white rounded-xl p-2 border border-gray-100">
+                    <p className="text-base font-black text-[#0B4550]">{c.groupClasses}</p>
+                    <p className="text-[9px] font-bold text-[#898A8D] uppercase">Group</p>
+                  </div>
+                  <div className="bg-white rounded-xl p-2 border border-gray-100">
+                    <p className="text-base font-black text-emerald-600">+{c.extraHeads}</p>
+                    <p className="text-[9px] font-bold text-[#898A8D] uppercase">Heads &gt;{c.rate.bonusThreshold}</p>
+                  </div>
+                  <div className="bg-white rounded-xl p-2 border border-gray-100">
+                    <p className="text-base font-black text-[#0B4550]">{c.ptSessions}</p>
+                    <p className="text-[9px] font-bold text-[#898A8D] uppercase">PTs</p>
+                  </div>
+                </div>
+
+                {/* Payout Breakdown mini-row */}
+                <div className="text-[11px] font-bold text-[#0B4550] bg-white/80 rounded-xl px-3 py-2 border border-gray-150 space-y-0.5 mb-2">
+                  <div className="flex justify-between">
+                    <span className="text-[#898A8D]">Base Group ({c.groupClasses})</span>
+                    <span>RM {c.groupPay.toFixed(0)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#898A8D]">Extra Head Bonus ({c.extraHeads} × RM{c.rate.perStudent})</span>
+                    <span className="text-emerald-700">+RM {c.extraHeadPay.toFixed(0)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#898A8D]">1-on-1 PTs ({c.ptSessions})</span>
+                    <span>RM {c.ptPay.toFixed(0)}</span>
+                  </div>
+                </div>
+
+                {editingRates && (
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-gray-200 mb-2">
+                    <div>
+                      <label className="text-[9px] font-black text-[#898A8D] uppercase block mb-0.5">RM / Group Class</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={c.rate.groupFlat}
+                        onChange={(e) => handleRateChange(c.name, 'groupFlat', e.target.value)}
+                        className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs font-bold text-[#0B4550] outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-black text-[#898A8D] uppercase block mb-0.5">RM / PT Session</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={c.rate.ptRate}
+                        onChange={(e) => handleRateChange(c.name, 'ptRate', e.target.value)}
+                        className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs font-bold text-[#0B4550] outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-black text-[#898A8D] uppercase block mb-0.5">Bonus After (Heads)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={c.rate.bonusThreshold}
+                        onChange={(e) => handleRateChange(c.name, 'bonusThreshold', e.target.value)}
+                        className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs font-bold text-[#0B4550] outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-black text-[#898A8D] uppercase block mb-0.5">+RM / Extra Head</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={c.rate.perStudent}
+                        onChange={(e) => handleRateChange(c.name, 'perStudent', e.target.value)}
+                        className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs font-bold text-[#0B4550] outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Collapsible Class-by-Class Breakdown */}
+                {c.classDetails.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandedCoach(isExpanded ? '' : c.name)}
+                    className="w-full text-[10px] font-black text-[#0B4550]/75 hover:text-[#0B4550] flex items-center justify-center gap-1 py-1 cursor-pointer"
+                  >
+                    <span>{isExpanded ? 'Hide' : 'View'} {c.classDetails.length} Class Breakdown</span>
+                    {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                  </button>
+                )}
+
+                {isExpanded && (
+                  <div className="mt-1.5 max-h-40 overflow-y-auto space-y-1 pr-1">
+                    {c.classDetails.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between text-[10px] bg-white px-2.5 py-1.5 rounded-lg border border-gray-150"
+                      >
+                        <div className="min-w-0 pr-2">
+                          <span className="font-bold text-[#0B4550] block truncate">{item.title}</span>
+                          <span className="text-[#898A8D]">
+                            {item.date} • {item.isPt ? '1-on-1 PT' : `${item.attendees} pax${item.extraHeads > 0 ? ` (+${item.extraHeads} bonus)` : ''}`}
+                          </span>
+                        </div>
+                        <span className="font-black text-[#0B4550] shrink-0">RM {item.pay}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              <div className="grid grid-cols-3 gap-2 text-center mb-3">
-                <div className="bg-white rounded-xl p-2 border border-gray-100">
-                  <p className="text-base font-black text-[#0B4550]">{c.groupClasses}</p>
-                  <p className="text-[9px] font-bold text-[#898A8D] uppercase">Group</p>
-                </div>
-                <div className="bg-white rounded-xl p-2 border border-gray-100">
-                  <p className="text-base font-black text-[#0B4550]">{c.groupAttendees}</p>
-                  <p className="text-[9px] font-bold text-[#898A8D] uppercase">Heads</p>
-                </div>
-                <div className="bg-white rounded-xl p-2 border border-gray-100">
-                  <p className="text-base font-black text-[#0B4550]">{c.ptSessions}</p>
-                  <p className="text-[9px] font-bold text-[#898A8D] uppercase">PTs</p>
-                </div>
+              <div className="flex items-center gap-2 pt-2 border-t border-gray-200/70">
+                <button
+                  type="button"
+                  onClick={() => handleCopySummary(c)}
+                  className="flex-1 py-1.5 px-2.5 rounded-xl bg-white hover:bg-gray-100 border border-gray-200 text-[#0B4550] text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  {copiedCoach === c.name ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                  <span>{copiedCoach === c.name ? 'Copied!' : 'Copy Slip'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePushToExpenses(c)}
+                  className="flex-1 py-1.5 px-2.5 rounded-xl bg-[#0B4550] text-[#E6FF2B] text-[11px] font-black flex items-center justify-center gap-1 hover:brightness-110 cursor-pointer"
+                >
+                  <PlusCircle size={12} /> Log Expense
+                </button>
               </div>
-
-              {editingRates && (
-                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-gray-200">
-                  <div>
-                    <label className="text-[9px] font-black text-[#898A8D] uppercase block mb-0.5">RM/Class</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={c.rate.groupFlat || ''}
-                      placeholder="0"
-                      onChange={(e) => handleRateChange(c.name, 'groupFlat', e.target.value)}
-                      className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs font-bold text-[#0B4550] outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[9px] font-black text-[#898A8D] uppercase block mb-0.5">RM/Head</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={c.rate.perStudent || ''}
-                      placeholder="0"
-                      onChange={(e) => handleRateChange(c.name, 'perStudent', e.target.value)}
-                      className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs font-bold text-[#0B4550] outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[9px] font-black text-[#898A8D] uppercase block mb-0.5">RM/PT</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={c.rate.ptRate || ''}
-                      placeholder="0"
-                      onChange={(e) => handleRateChange(c.name, 'ptRate', e.target.value)}
-                      className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs font-bold text-[#0B4550] outline-none"
-                    />
-                  </div>
-                </div>
-              )}
             </div>
-
-            <div className="flex items-center gap-2 pt-2 border-t border-gray-200/70">
-              <button
-                type="button"
-                onClick={() => handleCopySummary(c)}
-                className="flex-1 py-1.5 px-2.5 rounded-xl bg-white hover:bg-gray-100 border border-gray-200 text-[#0B4550] text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer"
-              >
-                {copiedCoach === c.name ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
-                <span>{copiedCoach === c.name ? 'Copied!' : 'Copy Slip'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handlePushToExpenses(c)}
-                className="flex-1 py-1.5 px-2.5 rounded-xl bg-[#0B4550] text-[#E6FF2B] text-[11px] font-black flex items-center justify-center gap-1 hover:brightness-110 cursor-pointer"
-              >
-                <PlusCircle size={12} /> Log Expense
-              </button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
