@@ -502,32 +502,45 @@ export default function ClientDashboard() {
 
         const ACTUAL_CLIENT_ID = realClient.id;
         const TRAINER_ID = realClient.trainer_id;
+        const activeTrainerId = TRAINER_ID || 'dc8eaec3-1faf-475b-8c00-a4be684e278e';
 
-        const { data: profile } = await supabase.from('profiles').select('*').eq('id', TRAINER_ID).maybeSingle();
+        const { data: profile } = await supabase.from('profiles').select('*').eq('id', activeTrainerId).maybeSingle();
         const { data: metrics } = await supabase.from('client_metrics').select('*').eq('client_id', ACTUAL_CLIENT_ID).maybeSingle();
         const { data: weights } = await supabase.from('weight_logs').select('*').eq('client_id', ACTUAL_CLIENT_ID).order('created_at', { ascending: false });
         const { data: workoutsData } = await supabase.from('workouts').select('*').eq('client_id', ACTUAL_CLIENT_ID);
 
-        // FETCH TRANSACTIONS (The Ledger)
+        // FETCH TRANSACTIONS (The Ledger — strictly scoped to this gym)
         const { data: transData } = await supabase.from('transactions')
           .select('*')
+          .eq('trainer_id', activeTrainerId)
           .or(`client_name.eq."${ACTUAL_CLIENT_ID}",client_name.eq."${realClient.name}"`)
           .order('created_at', { ascending: false });
 
-        // Set dynamic BKYD page title & theme
-        document.title = "The Backyard Muay Thai • BKYD";
+        // FETCH GYM PACKAGES (strictly scoped to this gym)
+        const { data: gymPackages } = await supabase
+          .from('packages')
+          .select('*')
+          .eq('trainer_id', activeTrainerId)
+          .order('price', { ascending: true });
+        if (gymPackages) setPackagesList(gymPackages);
 
-        // FETCH LIVE SESSIONS FOR THE GYM
-        const activeTrainerId = TRAINER_ID || 'dc8eaec3-1faf-475b-8c00-a4be684e278e';
+        // Set dynamic page title from gym profile (preserves BKYD branding for BKYD)
+        const gymTitleName = profile?.company_name || 'The Backyard Muay Thai';
+        document.title = activeTrainerId === 'dc8eaec3-1faf-475b-8c00-a4be684e278e'
+          ? 'The Backyard Muay Thai • BKYD'
+          : `${gymTitleName} • Member Portal`;
+
+        // FETCH LIVE SESSIONS FOR THIS GYM ONLY
         const { data: rawSessions } = await supabase
           .from('sessions')
           .select('*')
-          .or(`trainer_id.eq.${activeTrainerId},trainer_id.eq.dc8eaec3-1faf-475b-8c00-a4be684e278e`)
+          .eq('trainer_id', activeTrainerId)
           .neq('type', 'Blocked')
           .order('date', { ascending: true })
           .order('time', { ascending: true });
 
         const sessionsData = rawSessions || [];
+        const gymSessionIdSet = new Set(sessionsData.map(s => s.id));
 
         // FETCH THIS CLIENT'S BOOKINGS DIRECTLY (fast, accurate, covers all 1-on-1 PT and Group classes)
         const { data: myBookingsData } = await supabase
@@ -537,13 +550,13 @@ export default function ClientDashboard() {
 
         const myBookings = (myBookingsData || []).filter(b => b.status !== 'Cancelled');
 
-        // FETCH ACTIVE BOOKINGS TO COUNT CLASS CAPACITY
+        // FETCH ACTIVE BOOKINGS TO COUNT CLASS CAPACITY (filtered strictly to this gym's sessions)
         const { data: activeBookings } = await supabase
           .from('bookings')
           .select('id, session_id, client_id, status')
           .neq('status', 'Cancelled');
 
-        const bookingsData = activeBookings || [];
+        const bookingsData = (activeBookings || []).filter(b => gymSessionIdSet.has(b.session_id));
 
         // Construct upcoming bookings directly from myBookings
         const todayLocal = new Date();
@@ -599,8 +612,8 @@ export default function ClientDashboard() {
         setWrappedStats(mWrapped);
         setStreakInfo(computeStreaksAndMilestones(myBookings));
 
-        // Fetch active Gym Announcements
-        fetchSystemOpsFromCloud().then(({ ops }) => {
+        // Fetch active Gym Announcements (strictly scoped to this client's gym)
+        fetchSystemOpsFromCloud(activeTrainerId).then(({ ops }) => {
           setGymAnnouncements(getActiveAnnouncements(ops?.announcements || []));
         }).catch(() => {});
 
@@ -788,13 +801,7 @@ export default function ClientDashboard() {
     if (clientId) fetchDashboardData();
   }, [clientId]);
 
-  useEffect(() => {
-    const fetchPackages = async () => {
-      const { data } = await supabase.from('packages').select('*').order('price', { ascending: true });
-      if (data) setPackagesList(data);
-    };
-    fetchPackages();
-  }, []);
+  // Packages are fetched strictly scoped to this client's gym inside fetchDashboardData above.
 
   const isTrackingActive = isTrackerOpen || (activeNav === 'Workout' && generatedWorkout && generatedWorkout.length > 0);
 

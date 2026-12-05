@@ -25,6 +25,10 @@
       "destination": "/api/push/morning-briefing"
     },
     {
+      "source": "/api/whatsapp/webhook",
+      "destination": "/api/whatsapp/webhook"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

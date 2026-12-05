@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useParams } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
-import { isSystemClient, DEFAULT_TRAINER_ID } from '../lib/systemOps';
+import { isSystemClient, DEFAULT_TRAINER_ID, resolvePublicGym } from '../lib/systemOps';
+import { resolveGymBrand } from '../lib/gymConfig';
 import { firePushAlert } from '../lib/webPush';
 import {
   CheckCircle2, Search, Calendar, Clock, MapPin, User, Flame,
@@ -10,6 +12,9 @@ import {
 import newLogo from '../assets/logo.svg';
 
 export default function StudioCheckIn() {
+  const { gymSlug } = useParams();
+  const [activeTrainerId, setActiveTrainerId] = useState(DEFAULT_TRAINER_ID);
+  const [brand, setBrand] = useState(() => resolveGymBrand({ trainerId: DEFAULT_TRAINER_ID }));
   const [clients, setClients] = useState([]);
   const [todaySessions, setTodaySessions] = useState([]);
   const [bookings, setBookings] = useState([]);
@@ -40,14 +45,26 @@ export default function StudioCheckIn() {
     }
   }, []);
 
-  // Fetch today's schedule and active clients
+  // Fetch today's schedule and active clients (strictly scoped to this gym)
   const loadStudioData = async () => {
     setIsLoading(true);
     try {
-      // 1. Fetch active clients
+      const resolved = await resolvePublicGym(gymSlug || '');
+      const gymTrainerId = resolved.trainerId || DEFAULT_TRAINER_ID;
+      const resolvedBrand = resolveGymBrand({
+        trainerId: gymTrainerId,
+        profile: resolved.profile,
+        gymBrand: resolved.ops?.gymBrand
+      });
+      setActiveTrainerId(gymTrainerId);
+      setBrand(resolvedBrand);
+      document.title = `${resolvedBrand.gymName} • Front-Desk Check-In`;
+
+      // 1. Fetch active clients for this gym only
       const { data: clientsData } = await supabase
         .from('clients')
         .select('*')
+        .eq('trainer_id', gymTrainerId)
         .neq('status', 'Archived')
         .order('name', { ascending: true });
 
@@ -55,34 +72,37 @@ export default function StudioCheckIn() {
         const realClients = clientsData.filter(c => !isSystemClient(c));
         setClients(realClients);
 
-        // Check if phone has remembered client
-        const rememberedId = localStorage.getItem('last_bkyd_client_id');
+        // Check if phone has remembered client (scoped by gym)
+        const rememberedId = localStorage.getItem(`last_bkyd_client_id_${gymTrainerId}`) || localStorage.getItem('last_bkyd_client_id');
         if (rememberedId) {
           const match = realClients.find(c => c.id === rememberedId);
           if (match) setSelectedClient(match);
         }
       }
 
-      // 2. Fetch today's sessions
+      // 2. Fetch today's sessions for this gym only
       const { data: sessionsData } = await supabase
         .from('sessions')
         .select('*')
+        .eq('trainer_id', gymTrainerId)
         .eq('date', todayDateStr)
         .neq('type', 'Blocked')
         .order('time', { ascending: true });
 
-      if (sessionsData) {
-        setTodaySessions(sessionsData);
-      }
+      const gymSessions = sessionsData || [];
+      setTodaySessions(gymSessions);
 
-      // 3. Fetch today's bookings
-      const { data: bookingsData } = await supabase
-        .from('bookings')
-        .select('*, clients(name)')
-        .eq('session_date', todayDateStr);
-
-      if (bookingsData) {
-        setBookings(bookingsData);
+      // 3. Fetch today's bookings filtered strictly to this gym's sessions
+      const sessionIds = gymSessions.map(s => s.id);
+      if (sessionIds.length > 0) {
+        const { data: bookingsData } = await supabase
+          .from('bookings')
+          .select('*, clients(name)')
+          .eq('session_date', todayDateStr)
+          .in('session_id', sessionIds);
+        setBookings(bookingsData || []);
+      } else {
+        setBookings([]);
       }
     } catch (err) {
       console.error("Error loading studio check-in data:", err);
@@ -93,7 +113,7 @@ export default function StudioCheckIn() {
 
   useEffect(() => {
     loadStudioData();
-  }, [todayDateStr]);
+  }, [todayDateStr, gymSlug]);
 
   // Parse client PIN from notes
   const getClientPin = (client) => {
@@ -167,8 +187,9 @@ export default function StudioCheckIn() {
           .update({ status: 'Attended' })
           .eq('id', existingBooking.id);
       } else {
-        // Create new booking with status Attended
+        // Create new booking with status Attended (stamped with trainer_id)
         await supabase.from('bookings').insert([{
+          trainer_id: activeTrainerId,
           session_id: session.id,
           client_id: selectedClient.id,
           session_date: session.date,
@@ -228,8 +249,8 @@ export default function StudioCheckIn() {
             🥊
           </div>
           <div className="text-left">
-            <h1 className="text-xl sm:text-2xl font-black tracking-tight uppercase text-white">The Backyard Muay Thai</h1>
-            <p className="text-[10px] font-black uppercase tracking-widest text-[#E6FF2B]">BKYD Front-Desk Check-In</p>
+            <h1 className="text-xl sm:text-2xl font-black tracking-tight uppercase text-white">{brand.gymName}</h1>
+            <p className="text-[10px] font-black uppercase tracking-widest text-[#E6FF2B]">{brand.shortName} Front-Desk Check-In</p>
           </div>
         </div>
         <p className="text-xs sm:text-sm text-gray-300 font-medium max-w-md">

@@ -42,6 +42,8 @@ import {
   sendServerPush
 } from '../lib/webPush';
 import PushNotificationCard from '../components/PushNotificationCard';
+import WhiteLabelLinksCard from '../components/WhiteLabelLinksCard';
+import WhatsAppBotStudioCard from '../components/WhatsAppBotStudioCard';
 import { DEFAULT_WHATSAPP_TEMPLATES, TEMPLATE_LABELS, normalizeMalaysianPhone, buildWhatsAppUrl } from '../lib/whatsapp';
 
 // --- Helper Functions ---
@@ -722,8 +724,8 @@ export default function Dashboard({ session }) {
 
       if (error) throw error;
 
-      // Refresh the list instantly
-      const { data } = await supabase.from('packages').select('*').order('price', { ascending: true });
+      // Refresh the list instantly (scoped to current gym)
+      const { data } = await supabase.from('packages').select('*').eq('trainer_id', user?.id).order('price', { ascending: true });
       if (data) setPackagesList(data);
       setIsPackageModalOpen(false);
 
@@ -787,6 +789,8 @@ export default function Dashboard({ session }) {
 
   // --- State for Revenue Tab ---
   useEffect(() => {
+    let activeUserId = null;
+
     // 1. Fetch the initial data when the page first loads
     const fetchTransactions = async () => {
       try {
@@ -796,6 +800,7 @@ export default function Dashboard({ session }) {
           user = localSession?.user;
         }
         if (!user) return;
+        activeUserId = user.id;
 
         const { data, error } = await supabase.from('transactions')
           .select('*')
@@ -811,13 +816,15 @@ export default function Dashboard({ session }) {
 
     fetchTransactions();
 
-    // 2. 📻 THE MAGIC: Listen to the Supabase Realtime Radio Station
+    // 2. 📻 THE MAGIC: Listen to the Supabase Realtime Radio Station (strictly scoped to this gym)
     const transactionChannel = supabase
       .channel('live-revenue')
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'transactions' },
         (payload) => {
+          const myId = activeUserId || session?.user?.id;
+          if (!myId || payload.new?.trainer_id !== myId) return;
           console.log("💸 CHA-CHING! Live payment received:", payload.new);
 
           // Instantly add the new receipt to the top of the list!
@@ -1030,7 +1037,7 @@ export default function Dashboard({ session }) {
   const persistSystemOps = async (updater) => {
     setSystemOps((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
-      saveSystemOpsToCloud(next, systemOpsId).then((id) => {
+      saveSystemOpsToCloud(next, systemOpsId, session?.user?.id || null).then((id) => {
         if (id && !systemOpsId) setSystemOpsId(id);
       });
       return next;
@@ -1043,6 +1050,28 @@ export default function Dashboard({ session }) {
 
   const handleUpdateCoachRates = (nextRates) => {
     persistSystemOps((prev) => ({ ...prev, coachRates: nextRates }));
+  };
+
+  const handleSaveGymBrand = async (nextBrand) => {
+    const { data: authData } = await supabase.auth.getUser();
+    const trainerId = authData?.user?.id || DEFAULT_TRAINER_ID;
+    const latest = await fetchSystemOpsFromCloud(trainerId);
+    const baseOps = latest.id ? latest.ops : systemOps;
+    const updatedOps = { ...baseOps, gymBrand: nextBrand };
+    const savedId = await saveSystemOpsToCloud(updatedOps, latest.id || systemOpsId, trainerId);
+    if (savedId && !systemOpsId) setSystemOpsId(savedId);
+    setSystemOps(updatedOps);
+  };
+
+  const handleSaveWhatsAppBot = async (nextBotConfig) => {
+    const { data: authData } = await supabase.auth.getUser();
+    const trainerId = authData?.user?.id || DEFAULT_TRAINER_ID;
+    const latest = await fetchSystemOpsFromCloud(trainerId);
+    const baseOps = latest.id ? latest.ops : systemOps;
+    const updatedOps = { ...baseOps, whatsappBot: nextBotConfig };
+    const savedId = await saveSystemOpsToCloud(updatedOps, latest.id || systemOpsId, trainerId);
+    if (savedId && !systemOpsId) setSystemOpsId(savedId);
+    setSystemOps(updatedOps);
   };
 
   const handleAddExpense = (expenseInput) => {
@@ -1207,7 +1236,12 @@ export default function Dashboard({ session }) {
       } else {
         const { data: { user } } = await supabase.auth.getUser();
         if (!user) return;
-        const { data: existing } = await supabase.from('clients').select('id').eq('email', 'system_notes@trackpoint.app').limit(1);
+        const { data: existing } = await supabase
+          .from('clients')
+          .select('id')
+          .eq('email', 'system_notes@trackpoint.app')
+          .eq('trainer_id', user.id)
+          .limit(1);
         if (existing && existing[0]) {
           setSystemNotesClientId(existing[0].id);
           await supabase.from('clients').update({
@@ -1237,12 +1271,24 @@ export default function Dashboard({ session }) {
 
   // Live cross-device sync listener + wake-up refresh for iPad/iPhone PWAs
   useEffect(() => {
+    let activeUserId = session?.user?.id || null;
+
+    const resolveUserId = async () => {
+      if (activeUserId) return activeUserId;
+      const { data: { user } } = await supabase.auth.getUser();
+      activeUserId = user?.id || null;
+      return activeUserId;
+    };
+
     const refreshCloudNotes = async () => {
       try {
+        const uid = await resolveUserId();
+        if (!uid) return;
         const { data } = await supabase
           .from('clients')
           .select('id, notes')
           .eq('email', 'system_notes@trackpoint.app')
+          .eq('trainer_id', uid)
           .limit(1);
         if (data && data[0]) {
           setSystemNotesClientId(data[0].id);
@@ -1252,7 +1298,7 @@ export default function Dashboard({ session }) {
               .filter(n => n && n.id)
               .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
             setNotes(sorted);
-            const storageKey = `trackpoint_notes_${session?.user?.id || 'default'}`;
+            const storageKey = `trackpoint_notes_${uid}`;
             localStorage.setItem(storageKey, JSON.stringify(sorted));
           }
         }
@@ -1260,6 +1306,8 @@ export default function Dashboard({ session }) {
         console.error("Error refreshing cloud notes:", err);
       }
     };
+
+    resolveUserId();
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
@@ -1273,7 +1321,8 @@ export default function Dashboard({ session }) {
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'clients' },
         (payload) => {
-          if (payload.new && payload.new.email === 'system_notes@trackpoint.app') {
+          const uid = activeUserId || session?.user?.id;
+          if (payload.new && payload.new.email === 'system_notes@trackpoint.app' && uid && payload.new.trainer_id === uid) {
             try {
               const cloudNotes = JSON.parse(payload.new.notes || '[]');
               if (Array.isArray(cloudNotes)) {
@@ -1281,7 +1330,7 @@ export default function Dashboard({ session }) {
                   .filter(n => n && n.id)
                   .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
                 setNotes(sorted);
-                const storageKey = `trackpoint_notes_${session?.user?.id || 'default'}`;
+                const storageKey = `trackpoint_notes_${uid}`;
                 localStorage.setItem(storageKey, JSON.stringify(sorted));
               }
             } catch (err) {
@@ -1640,7 +1689,7 @@ export default function Dashboard({ session }) {
       const { data: authData } = await supabase.auth.getUser();
       const trainerId = authData?.user?.id || DEFAULT_TRAINER_ID;
 
-      const latest = await fetchSystemOpsFromCloud();
+      const latest = await fetchSystemOpsFromCloud(trainerId);
       const baseOps = latest.id ? latest.ops : systemOps;
       const updatedOps = {
         ...baseOps,
@@ -1651,7 +1700,7 @@ export default function Dashboard({ session }) {
           deviceLabel
         )
       };
-      const savedId = await saveSystemOpsToCloud(updatedOps, latest.id || systemOpsId);
+      const savedId = await saveSystemOpsToCloud(updatedOps, latest.id || systemOpsId, trainerId);
       if (savedId && !systemOpsId) setSystemOpsId(savedId);
       setSystemOps(updatedOps);
 
@@ -1676,13 +1725,15 @@ export default function Dashboard({ session }) {
     try {
       const removedEndpoint = (await unsubscribeDeviceFromPush()) || pushEndpoint;
       if (removedEndpoint) {
-        const latest = await fetchSystemOpsFromCloud();
+        const { data: authData } = await supabase.auth.getUser();
+        const trainerId = authData?.user?.id || DEFAULT_TRAINER_ID;
+        const latest = await fetchSystemOpsFromCloud(trainerId);
         const baseOps = latest.id ? latest.ops : systemOps;
         const updatedOps = {
           ...baseOps,
           pushSubscriptions: removePushSubscriptionFromList(baseOps.pushSubscriptions, removedEndpoint)
         };
-        const savedId = await saveSystemOpsToCloud(updatedOps, latest.id || systemOpsId);
+        const savedId = await saveSystemOpsToCloud(updatedOps, latest.id || systemOpsId, trainerId);
         if (savedId && !systemOpsId) setSystemOpsId(savedId);
         setSystemOps(updatedOps);
       }
@@ -2674,20 +2725,26 @@ export default function Dashboard({ session }) {
 
   useEffect(() => {
     const fetchPackages = async () => {
-      const { data, error } = await supabase.from('packages').select('*').order('price', { ascending: true });
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const { data } = await supabase.from('packages').select('*').eq('trainer_id', user.id).order('price', { ascending: true });
       if (data) setPackagesList(data);
     };
     fetchPackages();
   }, []);
 
   const fetchPackages = async () => {
-    const { data } = await supabase.from('packages').select('*').order('name');
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    const { data } = await supabase.from('packages').select('*').eq('trainer_id', user.id).order('name');
     if (data) setPackages(data);
   };
 
   useEffect(() => {
     const fetchPackages = async () => {
-      const { data, error } = await supabase.from('packages').select('*');
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const { data, error } = await supabase.from('packages').select('*').eq('trainer_id', user.id);
       if (data) setPackages(data);
       if (error) console.error("Error fetching packages:", error);
     };
@@ -2858,7 +2915,11 @@ export default function Dashboard({ session }) {
 
       // Fetch Clients
       setIsLoadingClients(true);
-      const { data: clientData } = await supabase.from('clients').select('*').order('created_at', { ascending: false });
+      const { data: clientData } = await supabase
+        .from('clients')
+        .select('*')
+        .eq('trainer_id', user.id)
+        .order('created_at', { ascending: false });
       let processedClients = [];
       if (clientData) {
         await loadSystemSettings(clientData);
@@ -3010,7 +3071,9 @@ export default function Dashboard({ session }) {
     try {
       const clientsWithBadDefault = normalClients.filter(c => c.package === '10 Class Pack');
       if (clientsWithBadDefault.length > 0) {
-        const { data: realPkgs } = await supabase.from('packages').select('name');
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) return;
+        const { data: realPkgs } = await supabase.from('packages').select('name').eq('trainer_id', user.id);
         const hasRealTenClassPack = realPkgs && realPkgs.some(p => p.name === '10 Class Pack');
         if (!hasRealTenClassPack) {
           const clientIds = clientsWithBadDefault.map(c => c.id);
@@ -3027,7 +3090,13 @@ export default function Dashboard({ session }) {
   };
 
   const fetchClients = async () => {
-    const { data } = await supabase.from('clients').select('*').order('created_at', { ascending: false });
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    const { data } = await supabase
+      .from('clients')
+      .select('*')
+      .eq('trainer_id', user.id)
+      .order('created_at', { ascending: false });
     if (data) {
       await loadSystemSettings(data);
       await loadSystemNotes(data);
@@ -4891,10 +4960,10 @@ export default function Dashboard({ session }) {
       }
     }
 
-    // Ensure we have client records to resolve names reliably
+    // Ensure we have client records to resolve names reliably (scoped strictly to this gym)
     let clientList = passedClients || clients;
     if (!clientList || clientList.length === 0) {
-      const { data: clientData } = await supabase.from('clients').select('*');
+      const { data: clientData } = await supabase.from('clients').select('*').eq('trainer_id', trainerId);
       if (clientData) {
         clientList = clientData;
       }
@@ -10916,6 +10985,19 @@ export default function Dashboard({ session }) {
               onEnable={requestNotificationAccess}
               onDisable={handleDisableLockScreenPush}
               onSendTest={handleSendTestPush}
+            />
+
+            <WhiteLabelLinksCard
+              trainerId={session?.user?.id || DEFAULT_TRAINER_ID}
+              profile={settingsForm}
+              gymBrand={systemOps.gymBrand}
+              onSaveBrand={handleSaveGymBrand}
+            />
+
+            <WhatsAppBotStudioCard
+              trainerId={session?.user?.id || DEFAULT_TRAINER_ID}
+              whatsappBot={systemOps.whatsappBot}
+              onSaveBotConfig={handleSaveWhatsAppBot}
             />
 
             <form onSubmit={handleSaveSettings} className="space-y-8">

@@ -12,7 +12,7 @@ function BrandHeadManager() {
 
   useEffect(() => {
     const path = location.pathname || '/';
-    const isClientApp = path.startsWith('/client/') || path === '/checkin' || path === '/trial';
+    const isClientApp = path.startsWith('/client/') || path.startsWith('/checkin') || path.startsWith('/trial');
     const head = document.head;
 
     head.querySelectorAll('[data-brand-head="true"]').forEach((el) => el.remove());
@@ -141,11 +141,13 @@ export default function App() {
           {/* 📱 CLIENT PORTAL: Public route — loads immediately without waiting for coach auth */}
           <Route path="/client/:clientId" element={<ClientDashboard />} />
 
-          {/* 🥊 FRONT-DESK STUDIO CHECK-IN: Scanned by members via QR Code */}
+          {/* 🥊 FRONT-DESK STUDIO CHECK-IN: Scanned by members via QR Code (supports per-gym slug) */}
           <Route path="/checkin" element={<StudioCheckIn />} />
+          <Route path="/checkin/:gymSlug" element={<StudioCheckIn />} />
 
-          {/* 🥋 PUBLIC IG BIO TRIAL BOOKING PAGE */}
+          {/* 🥋 PUBLIC IG BIO TRIAL BOOKING PAGE (supports per-gym slug) */}
           <Route path="/trial" element={<PublicTrialPage />} />
+          <Route path="/trial/:gymSlug" element={<PublicTrialPage />} />
 
         </Routes>
       </div>

@@ -8,7 +8,9 @@ export const DEFAULT_SYSTEM_OPS = {
   expenses: [],
   coachRates: {},
   whatsappTemplates: null,
-  pushSubscriptions: []
+  pushSubscriptions: [],
+  gymBrand: null,
+  whatsappBot: null
 };
 
 export const isSystemClient = (client) => {
@@ -33,39 +35,55 @@ export const parseSystemOps = (rawNotes) => {
           parsed.whatsappTemplates && typeof parsed.whatsappTemplates === 'object'
             ? parsed.whatsappTemplates
             : null,
-        pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions : []
+        pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions : [],
+        gymBrand: parsed.gymBrand && typeof parsed.gymBrand === 'object' ? parsed.gymBrand : null,
+        whatsappBot: parsed.whatsappBot && typeof parsed.whatsappBot === 'object' ? parsed.whatsappBot : null
       };
     }
   } catch (e) {}
   return { ...DEFAULT_SYSTEM_OPS };
 };
 
-export const fetchSystemOpsFromCloud = async () => {
+export const fetchSystemOpsFromCloud = async (trainerId = null) => {
   try {
+    let targetTrainerId = trainerId;
+    if (!targetTrainerId) {
+      const { data: authData } = await supabase.auth.getUser();
+      targetTrainerId = authData?.user?.id || DEFAULT_TRAINER_ID;
+    }
+
     const { data } = await supabase
       .from('clients')
-      .select('id, notes')
+      .select('id, trainer_id, notes')
       .eq('email', SYSTEM_OPS_EMAIL)
+      .eq('trainer_id', targetTrainerId)
       .limit(1);
 
     if (data && data[0]) {
-      return { id: data[0].id, ops: parseSystemOps(data[0].notes) };
+      return { id: data[0].id, trainerId: targetTrainerId, ops: parseSystemOps(data[0].notes) };
     }
-    return { id: null, ops: { ...DEFAULT_SYSTEM_OPS } };
+    return { id: null, trainerId: targetTrainerId, ops: { ...DEFAULT_SYSTEM_OPS } };
   } catch (err) {
     console.error('Error fetching system ops:', err);
-    return { id: null, ops: { ...DEFAULT_SYSTEM_OPS } };
+    return { id: null, trainerId: trainerId || DEFAULT_TRAINER_ID, ops: { ...DEFAULT_SYSTEM_OPS } };
   }
 };
 
-export const saveSystemOpsToCloud = async (updatedOps, existingId = null) => {
+export const saveSystemOpsToCloud = async (updatedOps, existingId = null, trainerId = null) => {
   try {
+    let targetTrainerId = trainerId;
+    if (!targetTrainerId) {
+      const { data: authData } = await supabase.auth.getUser();
+      targetTrainerId = authData?.user?.id || DEFAULT_TRAINER_ID;
+    }
+
     let targetId = existingId;
     if (!targetId) {
       const { data: existing } = await supabase
         .from('clients')
         .select('id')
         .eq('email', SYSTEM_OPS_EMAIL)
+        .eq('trainer_id', targetTrainerId)
         .limit(1);
       if (existing && existing[0]) {
         targetId = existing[0].id;
@@ -75,18 +93,19 @@ export const saveSystemOpsToCloud = async (updatedOps, existingId = null) => {
     const payloadStr = JSON.stringify(updatedOps);
 
     if (targetId) {
-      await supabase.from('clients').update({ notes: payloadStr }).eq('id', targetId);
+      await supabase
+        .from('clients')
+        .update({ notes: payloadStr })
+        .eq('id', targetId)
+        .eq('trainer_id', targetTrainerId);
       return targetId;
     }
-
-    const { data: authData } = await supabase.auth.getUser();
-    const trainerId = authData?.user?.id || DEFAULT_TRAINER_ID;
 
     const { data: ins } = await supabase
       .from('clients')
       .insert([
         {
-          trainer_id: trainerId,
+          trainer_id: targetTrainerId,
           name: '__SYSTEM_OPS__',
           email: SYSTEM_OPS_EMAIL,
           phone: '00000000',
@@ -105,6 +124,73 @@ export const saveSystemOpsToCloud = async (updatedOps, existingId = null) => {
   } catch (err) {
     console.error('Error saving system ops:', err);
     return existingId;
+  }
+};
+
+// Resolve a public /trial/:slug or /checkin/:slug to a specific gym's trainer_id, profile, and systemOps
+export const resolvePublicGym = async (rawSlug = '') => {
+  const cleanSlug = String(rawSlug || '').trim().toLowerCase();
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanSlug);
+
+  let trainerId = DEFAULT_TRAINER_ID;
+  let matchedOps = { ...DEFAULT_SYSTEM_OPS };
+
+  try {
+    if (!cleanSlug || cleanSlug === 'bkyd' || cleanSlug === 'thebackyard') {
+      trainerId = DEFAULT_TRAINER_ID;
+      const { ops } = await fetchSystemOpsFromCloud(trainerId);
+      matchedOps = ops;
+    } else if (isUuid) {
+      trainerId = cleanSlug;
+      const { ops } = await fetchSystemOpsFromCloud(trainerId);
+      matchedOps = ops;
+    } else {
+      const { data: opsRows } = await supabase
+        .from('clients')
+        .select('id, trainer_id, notes')
+        .eq('email', SYSTEM_OPS_EMAIL);
+
+      const matchedRow = (opsRows || []).find((row) => {
+        const parsed = parseSystemOps(row.notes);
+        return parsed.gymBrand?.slug && parsed.gymBrand.slug.toLowerCase() === cleanSlug;
+      });
+
+      if (matchedRow) {
+        trainerId = matchedRow.trainer_id;
+        matchedOps = parseSystemOps(matchedRow.notes);
+      } else {
+        // Fallback: match against profiles.company_name slugified
+        const { data: profiles } = await supabase
+          .from('profiles')
+          .select('id, company_name, full_name, company_phone, company_address, company_logo');
+        const matchedProfile = (profiles || []).find((p) => {
+          const slugified = String(p.company_name || '')
+            .toLowerCase()
+            .trim()
+            .replace(/[^a-z0-9-]+/g, '-')
+            .replace(/^-+|-+$/g, '');
+          return slugified && slugified === cleanSlug;
+        });
+        if (matchedProfile) {
+          trainerId = matchedProfile.id;
+          const { ops } = await fetchSystemOpsFromCloud(trainerId);
+          matchedOps = ops;
+        } else {
+          return { notFound: true, trainerId: null, profile: null, ops: { ...DEFAULT_SYSTEM_OPS } };
+        }
+      }
+    }
+
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('id, full_name, company_name, company_phone, company_email, company_address, company_logo')
+      .eq('id', trainerId)
+      .maybeSingle();
+
+    return { notFound: false, trainerId, profile: profile || null, ops: matchedOps };
+  } catch (err) {
+    console.error('Error resolving public gym:', err);
+    return { notFound: false, trainerId: DEFAULT_TRAINER_ID, profile: null, ops: { ...DEFAULT_SYSTEM_OPS } };
   }
 };
 
