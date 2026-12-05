@@ -5,6 +5,7 @@ import {
   Sparkles, User, Phone, ShieldCheck, ArrowRight, Loader2, Flame
 } from 'lucide-react';
 import { DEFAULT_TRAINER_ID } from '../lib/systemOps';
+import { firePushAlert } from '../lib/webPush';
 import { extractCoachFromSession, BKYD_IG_HANDLE } from '../lib/wrappedStats';
 
 const COACH_WHATSAPP = '60142279216';
@@ -131,6 +132,16 @@ export default function PublicTrialPage() {
           }
         ]);
       }
+
+      firePushAlert({
+        trainerId: DEFAULT_TRAINER_ID,
+        title: 'New Trial Booking! 🥋',
+        body: chosenSession
+          ? `${form.name.trim()} booked ${chosenSession.title} (${formatNiceDate(chosenSession.date)} at ${chosenSession.time})`
+          : `${form.name.trim()} requested a ${trialType === 'PT' ? '1-on-1 PT' : 'Group'} Trial via ${BKYD_IG_HANDLE}`,
+        url: '/dashboard',
+        tag: `trackpoint-trial-${insertedClient?.id || Date.now()}`
+      });
 
       setSubmittedInfo({
         name: form.name.trim(),

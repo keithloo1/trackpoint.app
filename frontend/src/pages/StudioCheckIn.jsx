@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../supabaseClient';
-import { isSystemClient } from '../lib/systemOps';
+import { isSystemClient, DEFAULT_TRAINER_ID } from '../lib/systemOps';
+import { firePushAlert } from '../lib/webPush';
 import {
   CheckCircle2, Search, Calendar, Clock, MapPin, User, Flame,
   ShieldCheck, ArrowRight, RefreshCw, X, Sparkles, ChevronRight,
@@ -188,6 +189,14 @@ export default function StudioCheckIn() {
           remaining = newRemaining;
         }
       }
+
+      firePushAlert({
+        trainerId: selectedClient.trainer_id || session.trainer_id || DEFAULT_TRAINER_ID,
+        title: 'Member Checked In 🥊',
+        body: `${selectedClient.name} checked into ${session.title} (${session.time})${!isUnlimited ? ` • ${remaining} left` : ''}`,
+        url: '/dashboard',
+        tag: `trackpoint-checkin-${session.id}-${selectedClient.id}`
+      });
 
       // Success feedback
       setCheckInSuccess({

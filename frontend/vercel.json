@@ -17,8 +17,22 @@
       "destination": "/api/gcal/sync"
     },
     {
+      "source": "/api/push/send",
+      "destination": "/api/push/send"
+    },
+    {
+      "source": "/api/push/morning-briefing",
+      "destination": "/api/push/morning-briefing"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/push/morning-briefing",
+      "schedule": "0 0 * * *"
     }
   ]
 }

@@ -7,7 +7,8 @@ export const DEFAULT_SYSTEM_OPS = {
   announcements: [],
   expenses: [],
   coachRates: {},
-  whatsappTemplates: null
+  whatsappTemplates: null,
+  pushSubscriptions: []
 };
 
 export const isSystemClient = (client) => {
@@ -31,7 +32,8 @@ export const parseSystemOps = (rawNotes) => {
         whatsappTemplates:
           parsed.whatsappTemplates && typeof parsed.whatsappTemplates === 'object'
             ? parsed.whatsappTemplates
-            : null
+            : null,
+        pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions : []
       };
     }
   } catch (e) {}
@@ -114,4 +116,31 @@ export const getActiveAnnouncements = (announcements = []) => {
     if (a.expiresAt && a.expiresAt < todayStr) return false;
     return true;
   });
+};
+
+export const upsertPushSubscriptionInList = (list = [], subJson, trainerId, deviceLabel = 'Coach Device') => {
+  if (!subJson || !subJson.endpoint || !subJson.keys?.p256dh || !subJson.keys?.auth) {
+    return Array.isArray(list) ? list : [];
+  }
+  const filtered = (Array.isArray(list) ? list : []).filter(
+    (item) => item && item.endpoint && item.endpoint !== subJson.endpoint
+  );
+  return [
+    ...filtered,
+    {
+      endpoint: subJson.endpoint,
+      keys: {
+        p256dh: subJson.keys.p256dh,
+        auth: subJson.keys.auth
+      },
+      trainer_id: trainerId || DEFAULT_TRAINER_ID,
+      deviceLabel: deviceLabel || 'Coach Device',
+      updatedAt: new Date().toISOString()
+    }
+  ];
+};
+
+export const removePushSubscriptionFromList = (list = [], endpoint) => {
+  if (!endpoint) return Array.isArray(list) ? list : [];
+  return (Array.isArray(list) ? list : []).filter((item) => item && item.endpoint !== endpoint);
 };

@@ -26,11 +26,22 @@ import ClassBlastModal from '../components/ClassBlastModal';
 import { computeGymWrapped } from '../lib/wrappedStats';
 import {
   DEFAULT_SYSTEM_OPS,
+  DEFAULT_TRAINER_ID,
+  fetchSystemOpsFromCloud,
   isSystemClient,
   parseSystemOps,
   saveSystemOpsToCloud,
-  SYSTEM_OPS_EMAIL
+  SYSTEM_OPS_EMAIL,
+  upsertPushSubscriptionInList,
+  removePushSubscriptionFromList
 } from '../lib/systemOps';
+import {
+  getExistingPushSubscription,
+  subscribeDeviceToPush,
+  unsubscribeDeviceFromPush,
+  sendServerPush
+} from '../lib/webPush';
+import PushNotificationCard from '../components/PushNotificationCard';
 import { DEFAULT_WHATSAPP_TEMPLATES, TEMPLATE_LABELS, normalizeMalaysianPhone, buildWhatsAppUrl } from '../lib/whatsapp';
 
 // --- Helper Functions ---
@@ -1458,6 +1469,27 @@ export default function Dashboard({ session }) {
     }
     return 'default';
   });
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushEndpoint, setPushEndpoint] = useState(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushStatusMsg, setPushStatusMsg] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getExistingPushSubscription().then((sub) => {
+      if (cancelled) return;
+      if (sub && sub.endpoint) {
+        setPushSubscribed(true);
+        setPushEndpoint(sub.endpoint);
+      } else {
+        setPushSubscribed(false);
+        setPushEndpoint(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const getMalaysiaTimeInfo = () => {
     try {
@@ -1597,21 +1629,113 @@ export default function Dashboard({ session }) {
   const totalBriefingAlerts = (briefingSchedule?.length || 0) + (briefingBirthdays?.length || 0) + (briefingLowPackages?.length || 0) + (briefingExpiringMemberships?.length || 0) + (briefingReminders?.length || 0);
 
   const requestNotificationAccess = async () => {
-    if (typeof window !== 'undefined' && 'Notification' in window) {
-      try {
-        const perm = await Notification.requestPermission();
-        setNotificationPermission(perm);
-        if (perm === 'granted') {
-          new Notification("TrackPoint Notifications Enabled! 🎉", {
-            body: "You will now receive morning briefings at 8am and 30-min pre-session reminders.",
-            icon: '/favicon.png'
-          });
-        }
-      } catch (err) {
-        console.error("Error requesting notifications:", err);
+    setPushBusy(true);
+    setPushStatusMsg(null);
+    try {
+      const { json, deviceLabel } = await subscribeDeviceToPush();
+      setNotificationPermission('granted');
+      setPushSubscribed(true);
+      setPushEndpoint(json.endpoint);
+
+      const { data: authData } = await supabase.auth.getUser();
+      const trainerId = authData?.user?.id || DEFAULT_TRAINER_ID;
+
+      const latest = await fetchSystemOpsFromCloud();
+      const baseOps = latest.id ? latest.ops : systemOps;
+      const updatedOps = {
+        ...baseOps,
+        pushSubscriptions: upsertPushSubscriptionInList(
+          baseOps.pushSubscriptions,
+          json,
+          trainerId,
+          deviceLabel
+        )
+      };
+      const savedId = await saveSystemOpsToCloud(updatedOps, latest.id || systemOpsId);
+      if (savedId && !systemOpsId) setSystemOpsId(savedId);
+      setSystemOps(updatedOps);
+
+      setPushStatusMsg({
+        type: 'success',
+        text: `Lock-screen push enabled on ${deviceLabel}! Tap "Send Test Lock-Screen Push" to verify.`
+      });
+    } catch (err) {
+      console.error("Error enabling lock-screen push:", err);
+      setPushStatusMsg({
+        type: 'error',
+        text: err?.message || 'Could not enable push notifications on this device.'
+      });
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisableLockScreenPush = async () => {
+    setPushBusy(true);
+    setPushStatusMsg(null);
+    try {
+      const removedEndpoint = (await unsubscribeDeviceFromPush()) || pushEndpoint;
+      if (removedEndpoint) {
+        const latest = await fetchSystemOpsFromCloud();
+        const baseOps = latest.id ? latest.ops : systemOps;
+        const updatedOps = {
+          ...baseOps,
+          pushSubscriptions: removePushSubscriptionFromList(baseOps.pushSubscriptions, removedEndpoint)
+        };
+        const savedId = await saveSystemOpsToCloud(updatedOps, latest.id || systemOpsId);
+        if (savedId && !systemOpsId) setSystemOpsId(savedId);
+        setSystemOps(updatedOps);
       }
-    } else {
-      alert("Push notifications are not supported by this browser.");
+      setPushSubscribed(false);
+      setPushEndpoint(null);
+      setPushStatusMsg({
+        type: 'success',
+        text: 'Lock-screen push disabled on this device.'
+      });
+    } catch (err) {
+      console.error("Error disabling push:", err);
+      setPushStatusMsg({
+        type: 'error',
+        text: err?.message || 'Failed to disable push on this device.'
+      });
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    setPushBusy(true);
+    setPushStatusMsg(null);
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const trainerId = authData?.user?.id || DEFAULT_TRAINER_ID;
+      const result = await sendServerPush({
+        trainerId,
+        endpoint: pushEndpoint,
+        title: 'TrackPoint Lock-Screen Push Active! 🥊',
+        body: 'Background notifications work even when the app is closed. 8AM briefings & instant alerts are ready.',
+        url: '/dashboard',
+        tag: `trackpoint-test-${Date.now()}`
+      });
+      if (result.sent > 0) {
+        setPushStatusMsg({
+          type: 'success',
+          text: `Test push delivered to ${result.sent} device${result.sent === 1 ? '' : 's'}! Check your notification tray.`
+        });
+      } else {
+        setPushStatusMsg({
+          type: 'error',
+          text: 'Subscription is still syncing — wait 2 seconds and tap Send Test again, or re-enable push.'
+        });
+      }
+    } catch (err) {
+      console.error("Error sending test push:", err);
+      setPushStatusMsg({
+        type: 'error',
+        text: err?.message || 'Failed to send test push.'
+      });
+    } finally {
+      setPushBusy(false);
     }
   };
 
@@ -1622,8 +1746,8 @@ export default function Dashboard({ session }) {
     const checkAndDispatchAlerts = () => {
       const { dateStr, hour, currentMins } = getMalaysiaTimeInfo();
 
-      // 1. Morning Briefing: Trigger once per day at or after 8:00 AM Malaysia time
-      if (hour >= 8) {
+      // 1. Morning Briefing fallback when background Web Push is not active on this device
+      if (!pushSubscribed && hour >= 8) {
         const lastNotifDate = localStorage.getItem('trackpoint_last_morning_notification');
         if (lastNotifDate !== dateStr) {
           const summaryAlerts = [];
@@ -1685,6 +1809,7 @@ export default function Dashboard({ session }) {
     return () => clearInterval(interval);
   }, [
     notificationPermission,
+    pushSubscribed,
     todayDateStr,
     briefingSchedule.length,
     briefingBirthdays.length,
@@ -10782,6 +10907,17 @@ export default function Dashboard({ session }) {
               </div>
             )}
 
+            <PushNotificationCard
+              compact={false}
+              pushSubscribed={pushSubscribed}
+              pushBusy={pushBusy}
+              pushStatusMsg={pushStatusMsg}
+              subscribedCount={(systemOps.pushSubscriptions || []).length}
+              onEnable={requestNotificationAccess}
+              onDisable={handleDisableLockScreenPush}
+              onSendTest={handleSendTestPush}
+            />
+
             <form onSubmit={handleSaveSettings} className="space-y-8">
               {/* BRANDING SECTION */}
               <div className="bg-white rounded-3xl p-5 md:p-8 shadow-sm border border-gray-100">
@@ -14187,29 +14323,16 @@ export default function Dashboard({ session }) {
             </div>
 
             {/* Web Push Notification Permissions Toggle Banner */}
-            <div className="mb-6 p-4 rounded-2xl bg-[#F9F7F2] border border-gray-150 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <p className="text-xs font-black text-[#0B4550]">Device Push Notifications</p>
-                <p className="text-[11px] text-[#898A8D] font-medium mt-0.5">
-                  {notificationPermission === 'granted'
-                    ? 'Native push alerts are active for reminders and daily briefings.'
-                    : 'Get morning briefing alerts on desktop, phone, or tablet.'}
-                </p>
-              </div>
-              {notificationPermission === 'granted' ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-black text-emerald-700 bg-emerald-100 px-3 py-1.5 rounded-xl shrink-0">
-                  <CheckCircle2 size={14} /> Active
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={requestNotificationAccess}
-                  className="bg-[#0B4550] text-[#E6FF2B] px-3.5 py-1.5 rounded-xl font-black text-xs shadow-sm hover:scale-105 active:scale-95 transition-all shrink-0 cursor-pointer"
-                >
-                  Enable Push
-                </button>
-              )}
-            </div>
+            <PushNotificationCard
+              compact={true}
+              pushSubscribed={pushSubscribed}
+              pushBusy={pushBusy}
+              pushStatusMsg={pushStatusMsg}
+              subscribedCount={(systemOps.pushSubscriptions || []).length}
+              onEnable={requestNotificationAccess}
+              onDisable={handleDisableLockScreenPush}
+              onSendTest={handleSendTestPush}
+            />
 
             <div className="space-y-6">
               {/* 1. TODAY'S SCHEDULE */}
