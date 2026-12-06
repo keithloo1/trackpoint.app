@@ -22,6 +22,42 @@ const parseDurationHours = (durationStr) => {
   return 1;
 };
 
+const parseTimeToMinutes = (timeStr) => {
+  if (!timeStr) return null;
+  const clean = String(timeStr).trim().replace('.', ':');
+  const m = clean.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+  if (!m) return null;
+  let hours = parseInt(m[1], 10);
+  const mins = parseInt(m[2] || '0', 10);
+  const ampm = m[3] ? m[3].toUpperCase() : null;
+  if (ampm === 'PM' && hours < 12) hours += 12;
+  if (ampm === 'AM' && hours === 12) hours = 0;
+  if (hours < 0 || hours > 23 || mins < 0 || mins > 59) return null;
+  return hours * 60 + mins;
+};
+
+// Merge overlapping/adjacent time intervals so e.g. 6pm (1h) + 7pm (1h) + 6-8pm (2h) = 2h worked (not 4h)
+const computeMergedIntervalHours = (intervals = []) => {
+  if (!intervals || intervals.length === 0) return 0;
+  const sorted = [...intervals]
+    .filter((iv) => iv && iv.end > iv.start)
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+  if (sorted.length === 0) return 0;
+
+  const merged = [{ start: sorted[0].start, end: sorted[0].end }];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const cur = sorted[i];
+    const last = merged[merged.length - 1];
+    if (cur.start <= last.end) {
+      last.end = Math.max(last.end, cur.end);
+    } else {
+      merged.push({ start: cur.start, end: cur.end });
+    }
+  }
+  const totalMins = merged.reduce((sum, iv) => sum + (iv.end - iv.start), 0);
+  return Number((totalMins / 60).toFixed(2));
+};
+
 const toIsoDate = (d) => {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -209,6 +245,9 @@ export default function CoachPayoutsPanel({
           date: dateStr,
           groupClasses: 0,
           groupHours: 0,
+          rawGroupHours: 0,
+          groupIntervals: [],
+          unparsedGroupHours: 0,
           groupAttendees: 0,
           ptSessions: 0,
           ptHours: 0,
@@ -230,11 +269,18 @@ export default function CoachPayoutsPanel({
         dayEntry.ptHours = Number((dayEntry.ptHours + hrs).toFixed(2));
       } else {
         entry.groupClasses += 1;
-        entry.groupHours = Number((entry.groupHours + hrs).toFixed(2));
         entry.groupAttendees += activeAttendees;
         dayEntry.groupClasses += 1;
-        dayEntry.groupHours = Number((dayEntry.groupHours + hrs).toFixed(2));
+        dayEntry.rawGroupHours = Number((dayEntry.rawGroupHours + hrs).toFixed(2));
         dayEntry.groupAttendees += activeAttendees;
+
+        const startMin = parseTimeToMinutes(s.time);
+        if (startMin !== null) {
+          const durationMin = Math.max(15, Math.round(hrs * 60));
+          dayEntry.groupIntervals.push({ start: startMin, end: startMin + durationMin });
+        } else {
+          dayEntry.unparsedGroupHours = Number((dayEntry.unparsedGroupHours + hrs).toFixed(2));
+        }
       }
 
       dayEntry.sessions.push({
@@ -248,17 +294,22 @@ export default function CoachPayoutsPanel({
     });
 
     return Object.values(statsMap).map((c) => {
-      // Calculate headcount bonus PER DAY (day of class):
-      // For each day the coach taught group classes: extraHeads = max(0, dayGroupAttendees - threshold)
+      // Calculate merged group hours (union of overlapping time slots like 6pm + 7pm + 6-8pm = 2h)
+      // and headcount bonus PER DAY (day of class):
       const dailyBreakdown = Object.values(c.daysMap)
         .sort((a, b) => a.date.localeCompare(b.date))
         .map((day) => {
+          const mergedGroupHours = Number(
+            (computeMergedIntervalHours(day.groupIntervals) + (day.unparsedGroupHours || 0)).toFixed(2)
+          );
           const extraHeads = day.groupClasses > 0 ? Math.max(0, day.groupAttendees - c.rate.bonusThreshold) : 0;
-          const groupPay = day.groupHours * c.rate.groupHourly;
+          const groupPay = mergedGroupHours * c.rate.groupHourly;
           const bonusPay = extraHeads * c.rate.perStudent;
           const ptPay = day.ptHours * c.rate.ptHourly;
           return {
             ...day,
+            groupHours: mergedGroupHours,
+            hadOverlapMerged: day.rawGroupHours > mergedGroupHours,
             extraHeads,
             groupPay,
             bonusPay,
@@ -267,13 +318,17 @@ export default function CoachPayoutsPanel({
           };
         });
 
+      const totalGroupHours = Number(
+        dailyBreakdown.reduce((sum, d) => sum + d.groupHours, 0).toFixed(2)
+      );
       const totalExtraHeads = dailyBreakdown.reduce((sum, d) => sum + d.extraHeads, 0);
-      const groupPay = c.groupHours * c.rate.groupHourly;
+      const groupPay = totalGroupHours * c.rate.groupHourly;
       const extraHeadPay = totalExtraHeads * c.rate.perStudent;
       const ptPay = c.ptHours * c.rate.ptHourly;
 
       return {
         ...c,
+        groupHours: totalGroupHours,
         dailyBreakdown,
         extraHeads: totalExtraHeads,
         groupPay,
@@ -686,7 +741,7 @@ export default function CoachPayoutsPanel({
                           <div className="text-[#898A8D] font-semibold mt-0.5 flex flex-wrap gap-x-2">
                             {day.groupHours > 0 && (
                               <span>
-                                Group: {day.groupHours}h • {day.groupAttendees} pax
+                                Group: {day.groupHours}h{day.hadOverlapMerged ? ' (merged)' : ''} • {day.groupAttendees} pax
                                 {day.extraHeads > 0 && (
                                   <strong className="text-emerald-700"> (+{day.extraHeads} = +RM{day.bonusPay})</strong>
                                 )}
