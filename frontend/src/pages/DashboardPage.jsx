@@ -3219,6 +3219,23 @@ export default function Dashboard({ session }) {
         }
       }
 
+      // Check each assigned client has enough total credits for ALL recurring sessions being created
+      if (eventAssignedClients && eventAssignedClients.length > 0 && sessionsToInsert.length > 1) {
+        const creditCost = getClassCreditCost(newEventData.title);
+        const totalNeeded = sessionsToInsert.length * creditCost;
+        for (const clientId of eventAssignedClients) {
+          const client = clients.find(c => c.id === clientId);
+          if (client && !client.unlimited) {
+            const rem = Number(client.remaining_package ?? 0);
+            if (rem < totalNeeded) {
+              alert(`Cannot schedule ${sessionsToInsert.length} recurring sessions: ${client.name} only has ${rem} credit(s) left (needs ${totalNeeded}).`);
+              setIsAddingEvent(false);
+              return;
+            }
+          }
+        }
+      }
+
       const { data: insertedData, error } = await supabase.from('sessions').insert(sessionsToInsert).select();
 
       if (error) throw error;
@@ -3891,7 +3908,11 @@ export default function Dashboard({ session }) {
       return parseTimeToMinutes(a.time) - parseTimeToMinutes(b.time);
     });
 
-    // Check each session against current target week for duplicates
+    // Track running projected credits chronologically so a client with 1 credit left
+    // can only be copied into their 1st PT slot and is blocked on their 2nd/3rd slot.
+    const projectedRemaining = {};
+
+    // Check each session against current target week for duplicates AND client credit eligibility
     return prevPTSessions.map(prevSession => {
       const [yr, mo, dy] = prevSession.date.split('-').map(num => parseInt(num, 10));
       const targetDateObj = new Date(yr, mo - 1, dy);
@@ -3931,22 +3952,69 @@ export default function Dashboard({ session }) {
         return false;
       });
 
+      const isAlreadyScheduled = !!existingMatch;
+      let isIneligible = false;
+      let ineligibleReason = null;
+
+      if (!isAlreadyScheduled && attendeeClientIds.length > 0) {
+        const creditCost = getClassCreditCost(prevSession.title);
+        for (const cId of attendeeClientIds) {
+          const client = clients.find(c => c.id === cId);
+          const check = isClientBookingEligible(client);
+          if (!check.eligible) {
+            isIneligible = true;
+            ineligibleReason = check.reason;
+            break;
+          }
+          if (client && !client.unlimited) {
+            const currentAvail = projectedRemaining[cId] !== undefined
+              ? projectedRemaining[cId]
+              : Number(client.remaining_package ?? 0);
+            if (currentAvail < creditCost) {
+              isIneligible = true;
+              ineligibleReason = `${client.name} has ${currentAvail} credit(s) left after earlier copied session(s).`;
+              break;
+            }
+          }
+        }
+
+        // Reserve projected credits only if this session is eligible to be copied
+        if (!isIneligible) {
+          for (const cId of attendeeClientIds) {
+            const client = clients.find(c => c.id === cId);
+            if (client && !client.unlimited) {
+              const currentAvail = projectedRemaining[cId] !== undefined
+                ? projectedRemaining[cId]
+                : Number(client.remaining_package ?? 0);
+              projectedRemaining[cId] = Math.max(0, currentAvail - creditCost);
+            }
+          }
+        }
+      }
+
       return {
         ...prevSession,
         targetDateStr,
-        isAlreadyScheduled: !!existingMatch,
+        isAlreadyScheduled,
+        isIneligible,
+        ineligibleReason,
         existingMatchTitle: existingMatch ? (existingMatch.title || 'Existing session') : null,
         existingMatchTime: existingMatch ? existingMatch.time : null
       };
     });
-  }, [sessions, previousWeekRangeInfo]);
+  }, [sessions, previousWeekRangeInfo, clients, scheduleSettings]);
 
   const handleCopyPreviousWeekPTSessions = async () => {
-    const sessionsToCopy = getPreviousWeekPTSessions.filter(s => !s.isAlreadyScheduled);
-    const skippedCount = getPreviousWeekPTSessions.length - sessionsToCopy.length;
+    const sessionsToCopy = getPreviousWeekPTSessions.filter(s => !s.isAlreadyScheduled && !s.isIneligible);
+    const duplicateCount = getPreviousWeekPTSessions.filter(s => s.isAlreadyScheduled).length;
+    const ineligibleCount = getPreviousWeekPTSessions.filter(s => !s.isAlreadyScheduled && s.isIneligible).length;
 
     if (sessionsToCopy.length === 0) {
-      alert(`All ${getPreviousWeekPTSessions.length} personal training session(s) from the previous week are already scheduled in the target week! Nothing new to duplicate.`);
+      if (ineligibleCount > 0 && duplicateCount === 0) {
+        alert(`None of the ${ineligibleCount} PT session(s) could be copied because the assigned client(s) have 0 credits remaining or an expired membership. Please renew their package first.`);
+      } else {
+        alert(`No eligible PT sessions to copy (${duplicateCount} already scheduled, ${ineligibleCount} blocked due to 0 credits / expired package).`);
+      }
       return;
     }
 
@@ -3959,7 +4027,7 @@ export default function Dashboard({ session }) {
       const sessionsToInsert = [];
       const sessionClientAssignments = []; // Maps index to client list
 
-      // Track credits updates
+      // Track credits updates (including dualPackages if any)
       const clientUpdates = {};
 
       for (let i = 0; i < sessionsToCopy.length; i++) {
@@ -4000,13 +4068,30 @@ export default function Dashboard({ session }) {
           if (client && !client.unlimited) {
             const creditCost = getClassCreditCost(prevSession.title);
             if (!clientUpdates[clientId]) {
+              const meta = parseNotesAndMetadata(client.notes || '');
               clientUpdates[clientId] = {
-                remaining: client.remaining_package || 0,
-                used: client.used_sessions || 0
+                remaining: Number(client.remaining_package ?? 0),
+                used: Number(client.used_sessions ?? 0),
+                notes: client.notes || '',
+                meta,
+                dualPackages: meta.dualPackages ? JSON.parse(JSON.stringify(meta.dualPackages)) : null
               };
             }
-            clientUpdates[clientId].remaining = Math.max(0, clientUpdates[clientId].remaining - creditCost);
-            clientUpdates[clientId].used = clientUpdates[clientId].used + creditCost;
+            const cu = clientUpdates[clientId];
+            if (cu.dualPackages && cu.dualPackages.pt) {
+              cu.dualPackages.pt.remaining = Math.max(0, (cu.dualPackages.pt.remaining || 0) - creditCost);
+              cu.dualPackages.pt.used = (cu.dualPackages.pt.used || 0) + creditCost;
+              cu.remaining = (cu.dualPackages.pt.remaining || 0) + (cu.dualPackages.group?.remaining || 0);
+              cu.used = cu.used + creditCost;
+              cu.notes = serializeNotesAndMetadata(
+                cu.meta.notes, cu.meta.trialMeta, cu.meta.sessionNotes, cu.meta.address,
+                cu.meta.workoutLogs, cu.meta.clientSecurity, cu.dualPackages,
+                cu.meta.coachFeedback, cu.meta.portalLinkSentAt
+              );
+            } else {
+              cu.remaining = Math.max(0, cu.remaining - creditCost);
+              cu.used = cu.used + creditCost;
+            }
           }
         });
       }
@@ -4019,7 +4104,7 @@ export default function Dashboard({ session }) {
 
       if (sessionErr) throw sessionErr;
 
-      // 2. Insert bookings for the new sessions
+      // 2. Insert bookings for the new sessions (stamped with trainer_id)
       let insertedBookings = [];
       if (insertedSessions && insertedSessions.length > 0) {
         const bookingsToInsert = [];
@@ -4028,6 +4113,7 @@ export default function Dashboard({ session }) {
           if (assignment && assignment.clientIds) {
             assignment.clientIds.forEach(cId => {
               bookingsToInsert.push({
+                trainer_id: user.id,
                 client_id: cId,
                 session_id: newSession.id,
                 session_date: newSession.date,
@@ -4051,7 +4137,7 @@ export default function Dashboard({ session }) {
         for (const clientId of Object.keys(clientUpdates)) {
           const update = clientUpdates[clientId];
           await supabase.from('clients')
-            .update({ remaining_package: update.remaining, used_sessions: update.used })
+            .update({ remaining_package: update.remaining, used_sessions: update.used, notes: update.notes })
             .eq('id', clientId);
         }
 
@@ -4062,7 +4148,8 @@ export default function Dashboard({ session }) {
               return {
                 ...c,
                 remaining_package: clientUpdates[c.id].remaining,
-                used_sessions: clientUpdates[c.id].used
+                used_sessions: clientUpdates[c.id].used,
+                notes: clientUpdates[c.id].notes
               };
             }
             return c;
@@ -4121,7 +4208,10 @@ export default function Dashboard({ session }) {
 
       setShowCopyWeekModal(false);
       await fetchSessions();
-      const skipNote = skippedCount > 0 ? ` (${skippedCount} already scheduled session${skippedCount > 1 ? 's were' : ' was'} skipped)` : '';
+      const skipParts = [];
+      if (duplicateCount > 0) skipParts.push(`${duplicateCount} already scheduled`);
+      if (ineligibleCount > 0) skipParts.push(`${ineligibleCount} blocked due to 0 credits / expired package`);
+      const skipNote = skipParts.length > 0 ? `\n\nSkipped: ${skipParts.join(', ')}.` : '';
       const gcalNote = isGcalConnected
         ? `\n\n📅 Synced ${gcalSuccessCount} session(s) directly to your Google Calendar.`
         : '';
@@ -5361,22 +5451,86 @@ export default function Dashboard({ session }) {
   };
 
   const handleDeleteSession = async (id) => {
-    if (!window.confirm("Are you sure you want to cancel and delete this session/event? All bookings for this session will also be removed.")) return;
+    const targetSession = sessions.find(s => s.id === id) || selectedSession;
+    const bookedAttendees = targetSession?.attendees || [];
+    const confirmMsg = bookedAttendees.length > 0
+      ? `Are you sure you want to cancel and delete this session? ${bookedAttendees.length} booked student(s) will be removed and their session credit(s) will be refunded automatically.`
+      : "Are you sure you want to cancel and delete this session/event? All bookings for this session will also be removed.";
+    if (!window.confirm(confirmMsg)) return;
     try {
-      // 1. Delete associated bookings
+      // 1. Refund session credits for booked non-unlimited attendees before deleting bookings
+      if (bookedAttendees.length > 0 && targetSession) {
+        const creditCost = getClassCreditCost(targetSession.title || '');
+        const refundUpdates = {};
+        bookedAttendees.forEach(a => {
+          const client = clients.find(c => c.id === a.client_id);
+          if (client && !client.unlimited) {
+            if (!refundUpdates[client.id]) {
+              const meta = parseNotesAndMetadata(client.notes || '');
+              refundUpdates[client.id] = {
+                remaining: Number(client.remaining_package ?? 0),
+                used: Number(client.used_sessions ?? 0),
+                notes: client.notes || '',
+                meta,
+                dualPackages: meta.dualPackages ? JSON.parse(JSON.stringify(meta.dualPackages)) : null
+              };
+            }
+            const ru = refundUpdates[client.id];
+            const isPtSession = (targetSession.type === '1-on-1' || (targetSession.title || '').toLowerCase().includes('pt') || (targetSession.title || '').toLowerCase().includes('personal'));
+            if (ru.dualPackages) {
+              if (isPtSession && ru.dualPackages.pt) {
+                ru.dualPackages.pt.remaining = (ru.dualPackages.pt.remaining || 0) + creditCost;
+                ru.dualPackages.pt.used = Math.max(0, (ru.dualPackages.pt.used || 0) - creditCost);
+              } else if (ru.dualPackages.group) {
+                ru.dualPackages.group.remaining = (ru.dualPackages.group.remaining || 0) + creditCost;
+                ru.dualPackages.group.used = Math.max(0, (ru.dualPackages.group.used || 0) - creditCost);
+              }
+              ru.remaining = (ru.dualPackages.pt?.remaining || 0) + (ru.dualPackages.group?.remaining || 0);
+              ru.used = Math.max(0, ru.used - creditCost);
+              ru.notes = serializeNotesAndMetadata(
+                ru.meta.notes, ru.meta.trialMeta, ru.meta.sessionNotes, ru.meta.address,
+                ru.meta.workoutLogs, ru.meta.clientSecurity, ru.dualPackages,
+                ru.meta.coachFeedback, ru.meta.portalLinkSentAt
+              );
+            } else {
+              ru.remaining = ru.remaining + creditCost;
+              ru.used = Math.max(0, ru.used - creditCost);
+            }
+          }
+        });
+
+        for (const clientId of Object.keys(refundUpdates)) {
+          const ru = refundUpdates[clientId];
+          await supabase.from('clients')
+            .update({ remaining_package: ru.remaining, used_sessions: ru.used, notes: ru.notes })
+            .eq('id', clientId);
+        }
+
+        if (Object.keys(refundUpdates).length > 0) {
+          setClients(prev => prev.map(c => (
+            refundUpdates[c.id]
+              ? { ...c, remaining_package: refundUpdates[c.id].remaining, used_sessions: refundUpdates[c.id].used, notes: refundUpdates[c.id].notes }
+              : c
+          )));
+        }
+      }
+
+      // 2. Delete associated bookings
       await supabase.from('bookings').delete().eq('session_id', id);
 
-      // 2. Delete the session
+      // 3. Delete the session
       const { error } = await supabase.from('sessions').delete().eq('id', id);
       if (error) throw error;
 
       // Direct Google Calendar Live Sync delete (NEW!)
       syncToGoogleCalendar('DELETE', { id: id });
 
-      // 3. Update UI states
+      // 4. Update UI states
       setSessions(curr => curr.filter(s => s.id !== id));
       setSelectedSession(null);
-      alert("Session cancelled and deleted successfully.");
+      alert(bookedAttendees.length > 0
+        ? "Session cancelled and deleted. Booked student session credits have been refunded."
+        : "Session cancelled and deleted successfully.");
     } catch (err) {
       alert("Error deleting session: " + err.message);
     }
@@ -14281,14 +14435,17 @@ export default function Dashboard({ session }) {
                   {getPreviousWeekPTSessions.map((session, idx) => {
                     const clientNames = (session.attendees || []).map(a => a.name).join(', ') || '1-on-1 Client';
                     const isDuplicate = session.isAlreadyScheduled;
+                    const isBlocked = !isDuplicate && session.isIneligible;
 
                     return (
                       <div 
                         key={session.id || idx} 
                         className={`p-3 rounded-xl border flex items-center justify-between text-xs transition-all ${
-                          isDuplicate 
-                            ? 'bg-amber-50/60 border-amber-200/80 opacity-80' 
-                            : 'bg-white border-gray-100'
+                          isBlocked
+                            ? 'bg-red-50/70 border-red-200 opacity-90'
+                            : isDuplicate 
+                              ? 'bg-amber-50/60 border-amber-200/80 opacity-80' 
+                              : 'bg-white border-gray-100'
                         }`}
                       >
                         <div className="truncate mr-2">
@@ -14303,13 +14460,20 @@ export default function Dashboard({ session }) {
                               <span>⚠️ Already scheduled in target week (Will be skipped)</span>
                             </p>
                           )}
+                          {isBlocked && (
+                            <p className="text-[10px] text-red-600 font-bold mt-0.5 flex items-center gap-1">
+                              <span>⛔ {session.ineligibleReason || '0 credits / Expired'} (Will be skipped)</span>
+                            </p>
+                          )}
                         </div>
                         <span className={`shrink-0 text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full ${
-                          isDuplicate 
-                            ? 'bg-amber-100 text-amber-800' 
-                            : 'bg-[#E6FF2B]/20 text-[#0B4550]'
+                          isBlocked
+                            ? 'bg-red-100 text-red-700'
+                            : isDuplicate 
+                              ? 'bg-amber-100 text-amber-800' 
+                              : 'bg-[#E6FF2B]/20 text-[#0B4550]'
                         }`}>
-                          {isDuplicate ? 'Skipped' : '+7 Days'}
+                          {isBlocked ? '0 Credits' : isDuplicate ? 'Skipped' : '+7 Days'}
                         </span>
                       </div>
                     );
@@ -14344,14 +14508,14 @@ export default function Dashboard({ session }) {
               <button
                 type="button"
                 onClick={handleCopyPreviousWeekPTSessions}
-                disabled={isCopyingWeek || getPreviousWeekPTSessions.filter(s => !s.isAlreadyScheduled).length === 0}
+                disabled={isCopyingWeek || getPreviousWeekPTSessions.filter(s => !s.isAlreadyScheduled && !s.isIneligible).length === 0}
                 className="flex-1 bg-[#0B4550] text-[#E6FF2B] py-3.5 rounded-2xl font-bold text-sm hover:brightness-110 active:scale-[0.98] transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-50 disabled:pointer-events-none"
               >
                 {isCopyingWeek ? <RotateCw className="animate-spin" size={18} /> : <RotateCw size={18} />}
                 <span>
                   {isCopyingWeek 
                     ? 'Copying...' 
-                    : `Confirm & Copy (${getPreviousWeekPTSessions.filter(s => !s.isAlreadyScheduled).length})`}
+                    : `Confirm & Copy (${getPreviousWeekPTSessions.filter(s => !s.isAlreadyScheduled && !s.isIneligible).length})`}
                 </span>
               </button>
             </div>

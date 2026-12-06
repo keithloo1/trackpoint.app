@@ -181,12 +181,29 @@ export default function StudioCheckIn() {
       const existingBooking = bookings.find(b => b.session_id === session.id && b.client_id === selectedClient.id);
 
       if (existingBooking) {
-        // Just update status to Attended
+        // Already pre-booked — just mark status as Attended
         await supabase
           .from('bookings')
           .update({ status: 'Attended' })
           .eq('id', existingBooking.id);
       } else {
+        // Walk-in check-in: block expired memberships or 0-credit packages
+        const isExpired = Boolean(
+          selectedClient.expiry &&
+          /^\d{4}-\d{2}-\d{2}$/.test(selectedClient.expiry) &&
+          selectedClient.expiry < todayDateStr
+        );
+        if (isExpired) {
+          alert(`Hi ${selectedClient.name.split(' ')[0]}, your membership expired on ${selectedClient.expiry}. Please see your coach to renew before checking in.`);
+          setIsCheckingIn(false);
+          return;
+        }
+        if (!isUnlimited && remaining <= 0) {
+          alert(`Hi ${selectedClient.name.split(' ')[0]}, you have 0 session credits remaining. Please see your coach to top up your package before checking in.`);
+          setIsCheckingIn(false);
+          return;
+        }
+
         // Create new booking with status Attended (stamped with trainer_id)
         await supabase.from('bookings').insert([{
           trainer_id: activeTrainerId,
