@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import { useParams } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 import {
@@ -11,11 +11,13 @@ import {
 } from 'lucide-react';
 import newLogo from '../assets/logo.svg';
 import BKYDWrappedModal from '../components/BKYDWrappedModal';
-import QRCheckInScannerModal from '../components/QRCheckInScannerModal';
 import CheckInStampModal from '../components/CheckInStampModal';
 import { computeMemberWrapped, computeStreaksAndMilestones } from '../lib/wrappedStats';
 import { fetchSystemOpsFromCloud, getActiveAnnouncements, DEFAULT_TRAINER_ID } from '../lib/systemOps';
 import { firePushAlert } from '../lib/webPush';
+
+// Lazy-load the camera QR scanner (~150KB jsqr) only when a member actually taps "Scan QR"
+const QRCheckInScannerModal = React.lazy(() => import('../components/QRCheckInScannerModal'));
 
 // --- COMPREHENSIVE EXERCISE LIBRARY ---
 const EXERCISE_DB = {
@@ -562,48 +564,68 @@ function ClientDashboardInner() {
 
         const ACTUAL_CLIENT_ID = realClient.id;
         const TRAINER_ID = realClient.trainer_id;
-
-        const { data: profile } = await supabase.from('profiles').select('*').eq('id', TRAINER_ID).maybeSingle();
-        const { data: metrics } = await supabase.from('client_metrics').select('*').eq('client_id', ACTUAL_CLIENT_ID).maybeSingle();
-        const { data: weights } = await supabase.from('weight_logs').select('*').eq('client_id', ACTUAL_CLIENT_ID).order('created_at', { ascending: false });
-        const { data: workoutsData } = await supabase.from('workouts').select('*').eq('client_id', ACTUAL_CLIENT_ID);
-
-        // FETCH TRANSACTIONS (The Ledger)
-        const { data: transData } = await supabase.from('transactions')
-          .select('*')
-          .or(`client_name.eq."${ACTUAL_CLIENT_ID}",client_name.eq."${realClient.name}"`)
-          .order('created_at', { ascending: false });
-
-        // Set dynamic BKYD page title & theme
-        document.title = "The Backyard Muay Thai • BKYD";
-
-        // FETCH LIVE SESSIONS FOR THE GYM
         const activeTrainerId = TRAINER_ID || 'dc8eaec3-1faf-475b-8c00-a4be684e278e';
-        const { data: rawSessions } = await supabase
-          .from('sessions')
-          .select('*')
-          .or(`trainer_id.eq.${activeTrainerId},trainer_id.eq.dc8eaec3-1faf-475b-8c00-a4be684e278e`)
-          .neq('type', 'Blocked')
-          .order('date', { ascending: true })
-          .order('time', { ascending: true });
+        const currentYearStart = `${new Date().getFullYear()}-01-01`;
 
-        const sessionsData = rawSessions || [];
+        // Fetch all portal data in ONE parallel batch (eliminates 9x sequential round-trip waterfall!)
+        const [
+          profileRes,
+          metricsRes,
+          weightsRes,
+          workoutsRes,
+          transRes,
+          packagesRes,
+          sessionsRes,
+          myBookingsRes,
+          activeBookingsRes,
+          opsRes
+        ] = await Promise.all([
+          supabase.from('profiles').select('*').eq('id', activeTrainerId).maybeSingle(),
+          supabase.from('client_metrics').select('*').eq('client_id', ACTUAL_CLIENT_ID).maybeSingle(),
+          supabase.from('weight_logs').select('*').eq('client_id', ACTUAL_CLIENT_ID).order('created_at', { ascending: false }),
+          supabase.from('workouts').select('*').eq('client_id', ACTUAL_CLIENT_ID),
+          supabase.from('transactions')
+            .select('*')
+            .eq('trainer_id', activeTrainerId)
+            .or(`client_name.eq."${ACTUAL_CLIENT_ID}",client_name.eq."${realClient.name}"`)
+            .order('created_at', { ascending: false }),
+          supabase.from('packages')
+            .select('*')
+            .eq('trainer_id', activeTrainerId)
+            .order('price', { ascending: true }),
+          supabase.from('sessions')
+            .select('id, trainer_id, title, date, time, duration, type, location, capacity')
+            .eq('trainer_id', activeTrainerId)
+            .neq('type', 'Blocked')
+            .gte('date', currentYearStart)
+            .order('date', { ascending: true })
+            .order('time', { ascending: true }),
+          supabase.from('bookings')
+            .select('*, sessions(*)')
+            .eq('client_id', ACTUAL_CLIENT_ID),
+          supabase.from('bookings')
+            .select('id, session_id, client_id, status')
+            .neq('status', 'Cancelled')
+            .gte('session_date', currentYearStart),
+          fetchSystemOpsFromCloud().catch(() => ({ ops: null }))
+        ]);
 
-        // FETCH THIS CLIENT'S BOOKINGS DIRECTLY (fast, accurate, covers all 1-on-1 PT and Group classes)
-        const { data: myBookingsData } = await supabase
-          .from('bookings')
-          .select('*, sessions(*)')
-          .eq('client_id', ACTUAL_CLIENT_ID);
+        const profile = profileRes.data;
+        const metrics = metricsRes.data;
+        const weights = weightsRes.data;
+        const workoutsData = workoutsRes.data;
+        const transData = transRes.data;
+        if (packagesRes.data) setPackagesList(packagesRes.data);
+        if (opsRes?.ops?.announcements) {
+          setGymAnnouncements(getActiveAnnouncements(opsRes.ops.announcements));
+        }
 
-        const myBookings = (myBookingsData || []).filter(b => b.status !== 'Cancelled');
+        document.title = 'The Backyard Muay Thai • BKYD';
 
-        // FETCH ACTIVE BOOKINGS TO COUNT CLASS CAPACITY
-        const { data: activeBookings } = await supabase
-          .from('bookings')
-          .select('id, session_id, client_id, status')
-          .neq('status', 'Cancelled');
-
-        const bookingsData = activeBookings || [];
+        const sessionsData = sessionsRes.data || [];
+        const gymSessionIdSet = new Set(sessionsData.map(s => s.id));
+        const myBookings = (myBookingsRes.data || []).filter(b => b.status !== 'Cancelled');
+        const bookingsData = (activeBookingsRes.data || []).filter(b => gymSessionIdSet.has(b.session_id));
 
         // Construct upcoming bookings directly from myBookings
         const todayLocal = new Date();
@@ -632,7 +654,7 @@ function ClientDashboardInner() {
           })
           .sort((a, b) => new Date(a.date) - new Date(b.date));
 
-        // Format all live sessions for the Available Classes hub
+        // Format all live sessions for the Available Classes hub (always include safe attendee name)
         const formattedSessions = sessionsData.map(session => {
           const sessionBookings = bookingsData.filter(b => b.session_id === session.id);
           const isBookedByMe = myBookings.some(b => b.session_id === session.id);
@@ -640,7 +662,10 @@ function ClientDashboardInner() {
           return {
             ...session,
             isBookedByMe,
-            attendees: sessionBookings.map(b => ({ client_id: b.client_id }))
+            attendees: sessionBookings.map(b => ({
+              client_id: b.client_id,
+              name: b.client_id === ACTUAL_CLIENT_ID ? (realClient.name || 'You') : 'Member'
+            }))
           };
         });
 
@@ -658,11 +683,6 @@ function ClientDashboardInner() {
         });
         setWrappedStats(mWrapped);
         setStreakInfo(computeStreaksAndMilestones(myBookings));
-
-        // Fetch active Gym Announcements
-        fetchSystemOpsFromCloud().then(({ ops }) => {
-          setGymAnnouncements(getActiveAnnouncements(ops?.announcements || []));
-        }).catch(() => {});
 
           // Calculate sequential invoice numbers chronologically
           const invoiceNumMap = {};
@@ -1134,7 +1154,7 @@ function ClientDashboardInner() {
         setLiveSessions((prev) =>
           (prev || []).map((s) =>
             s.id === session.id
-              ? { ...s, isBookedByMe: true, attendees: [...(s.attendees || []), { client_id: clientData.id }] }
+              ? { ...s, isBookedByMe: true, attendees: [...(s.attendees || []), { client_id: clientData.id, name: clientData.name || 'Member' }] }
               : s
           )
         );
@@ -3681,7 +3701,7 @@ Client Special Requests: ${customPrompt || 'None'}
                           <p className={`text-[10px] font-medium uppercase tracking-widest mb-2 ${selectedLiveSession?.id === s.id ? 'text-[#E6FF2B]' : 'text-[#898A8D]'}`}>Joining Today:</p>
                           <div className="flex flex-wrap gap-2">
                             {s.attendees && s.attendees.length > 0 ? s.attendees.map((a, i) => (
-                              <span key={i} className={`text-xs font-medium px-2 py-1 rounded-md ${selectedLiveSession?.id === s.id ? 'bg-white/10 text-white' : 'bg-[#F9F7F2] text-[#0B4550]'}`}>• {a.name.split(' ')[0]}</span>
+                              <span key={i} className={`text-xs font-medium px-2 py-1 rounded-md ${selectedLiveSession?.id === s.id ? 'bg-white/10 text-white' : 'bg-[#F9F7F2] text-[#0B4550]'}`}>• {(a?.name || 'Member').split(' ')[0]}</span>
                             )) : (
                               <span className={`text-xs font-medium ${selectedLiveSession?.id === s.id ? 'text-white/50' : 'text-[#898A8D]'}`}>Be the first to join!</span>
                             )}
@@ -3790,7 +3810,7 @@ Client Special Requests: ${customPrompt || 'None'}
                           <p className={`text-[9px] font-bold uppercase tracking-widest mb-1 text-[#898A8D]`}>Joining Today:</p>
                           <div className="flex flex-wrap gap-1.5">
                             {s.attendees && s.attendees.length > 0 ? s.attendees.map((a, i) => (
-                              <span key={i} className={`text-[10px] font-bold px-2 py-0.5 rounded text-[#0B4550] border border-gray-100 ${selectedLiveSession?.id === s.id ? 'bg-white' : 'bg-[#F9F7F2]'}`}>• {a.name.split(' ')[0]}</span>
+                              <span key={i} className={`text-[10px] font-bold px-2 py-0.5 rounded text-[#0B4550] border border-gray-100 ${selectedLiveSession?.id === s.id ? 'bg-white' : 'bg-[#F9F7F2]'}`}>• {(a?.name || 'Member').split(' ')[0]}</span>
                             )) : (
                               <span className={`text-[10px] font-bold text-[#898A8D]`}>Be the first to join!</span>
                             )}
@@ -5020,17 +5040,21 @@ Client Special Requests: ${customPrompt || 'None'}
           mode="member"
         />
 
-        {/* STUDIO QR CODE SCANNER MODAL */}
-        <QRCheckInScannerModal
-          isOpen={showQRScannerModal}
-          onClose={() => setShowQRScannerModal(false)}
-          gymName={trainerCompanyName}
-          todayOptions={getTodayCheckInOptions()}
-          isUnlimited={!!clientData.unlimited}
-          isSubmitting={isPortalCheckingIn}
-          onVerifiedAutoCheckIn={handleQRVerifiedCheckIn}
-          onSelectClassAfterScan={handleQRVerifiedCheckIn}
-        />
+        {/* STUDIO QR CODE SCANNER MODAL (lazy-loaded on demand so portal loads fast) */}
+        {showQRScannerModal && (
+          <Suspense fallback={null}>
+            <QRCheckInScannerModal
+              isOpen={showQRScannerModal}
+              onClose={() => setShowQRScannerModal(false)}
+              gymName={trainerCompanyName}
+              todayOptions={getTodayCheckInOptions()}
+              isUnlimited={!!clientData.unlimited}
+              isSubmitting={isPortalCheckingIn}
+              onVerifiedAutoCheckIn={handleQRVerifiedCheckIn}
+              onSelectClassAfterScan={handleQRVerifiedCheckIn}
+            />
+          </Suspense>
+        )}
 
         {/* ANIMATED STAMP CARD CHECK-IN CONFIRMATION MODAL */}
         <CheckInStampModal
