@@ -7,7 +7,7 @@ import {
   Zap, Trophy, ChevronLeft, ChevronRight, Package, CheckCircle2, RefreshCw,
   Trash2, Dumbbell, PlayCircle, Timer, CalendarPlus, CalendarCheck,
   CreditCard, ShieldCheck, TrendingUp, Award, User, Bell, FileText, Camera, Loader2, Printer,
-  Filter, Sparkles, Check, Lock, KeyRound, AlertCircle, Share2, ExternalLink, QrCode, Download
+  Filter, Sparkles, Check, Lock, KeyRound, AlertCircle, Share2, ExternalLink, QrCode, Download, MessageSquare
 } from 'lucide-react';
 import newLogo from '../assets/logo.svg';
 import BKYDWrappedModal from '../components/BKYDWrappedModal';
