@@ -382,7 +382,62 @@ function WeightLineChart({ data, startWeight }) {
   );
 }
 
+class ClientPortalErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error) {
+    return {
+      hasError: true,
+      errorMessage: error?.message || String(error || 'Unknown render error')
+    };
+  }
+
+  componentDidCatch(error, info) {
+    console.error('ClientPortal render error:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#0B4550] text-white flex items-center justify-center p-6 text-center">
+          <div className="max-w-sm w-full bg-white text-[#0B4550] rounded-[2rem] p-6 shadow-2xl space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center text-2xl mx-auto">
+              🥊
+            </div>
+            <h2 className="text-xl font-black">Display Glitch Recovered</h2>
+            <p className="text-xs text-[#898A8D] font-semibold">
+              Your check-in was saved safely, but the screen hit a temporary error:
+            </p>
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[11px] font-mono break-words text-left">
+              {this.state.errorMessage}
+            </div>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="w-full py-3 rounded-2xl bg-[#0B4550] text-[#E6FF2B] font-black text-sm cursor-pointer"
+            >
+              Reload Portal
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function ClientDashboard() {
+  return (
+    <ClientPortalErrorBoundary>
+      <ClientDashboardInner />
+    </ClientPortalErrorBoundary>
+  );
+}
+
+function ClientDashboardInner() {
   const { clientId } = useParams();
   const isMobile = useIsMobile();
 
@@ -1066,7 +1121,7 @@ export default function ClientDashboard() {
           }));
         }
 
-        // Update local bookings & sessions immediately
+        // Update local bookings & sessions immediately (deduplicated by session id)
         setUpcomingBookings((prev) => [
           {
             id: session.id,
@@ -1081,7 +1136,7 @@ export default function ClientDashboard() {
             status: 'Attended',
             isBookedByMe: true
           },
-          ...(prev || [])
+          ...(prev || []).filter((b) => b.id !== session.id)
         ]);
         setLiveSessions((prev) =>
           (prev || []).map((s) =>
@@ -1117,7 +1172,10 @@ export default function ClientDashboard() {
 
       setShowQRScannerModal(false);
       setPortalCheckInSuccess(stampPayload);
-      setStampCardModalData(stampPayload);
+      // Let iOS Safari cleanly unmount the camera <video> layer before slamming in the Stamp Card portal
+      setTimeout(() => {
+        setStampCardModalData(stampPayload);
+      }, 80);
     } catch (err) {
       alert('Error checking in: ' + err.message);
       setShowQRScannerModal(false);
