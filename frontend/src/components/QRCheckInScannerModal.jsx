@@ -113,7 +113,7 @@ export default function QRCheckInScannerModal({
               if (ctx) {
                 ctx.drawImage(v, 0, 0, w, h);
                 const imgData = ctx.getImageData(0, 0, w, h);
-                const code = jsQR(imgData.data, w, h, { inversionAttempts: 'dontInvert' });
+                const code = jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
                 if (code && code.data) {
                   if (isValidGymCheckInQR(code.data)) {
                     scannedLockRef.current = true;
