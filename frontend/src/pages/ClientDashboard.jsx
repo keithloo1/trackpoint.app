@@ -11,8 +11,11 @@ import {
 } from 'lucide-react';
 import newLogo from '../assets/logo.svg';
 import BKYDWrappedModal from '../components/BKYDWrappedModal';
+import QRCheckInScannerModal from '../components/QRCheckInScannerModal';
+import CheckInStampModal from '../components/CheckInStampModal';
 import { computeMemberWrapped, computeStreaksAndMilestones } from '../lib/wrappedStats';
-import { fetchSystemOpsFromCloud, getActiveAnnouncements } from '../lib/systemOps';
+import { fetchSystemOpsFromCloud, getActiveAnnouncements, DEFAULT_TRAINER_ID } from '../lib/systemOps';
+import { firePushAlert } from '../lib/webPush';
 
 // --- COMPREHENSIVE EXERCISE LIBRARY ---
 const EXERCISE_DB = {
@@ -404,10 +407,12 @@ export default function ClientDashboard() {
   // Dual Packages (PT vs Group)
   const [dualPackages, setDualPackages] = useState(null);
 
-  // Coach Feedback & In-Portal Check-In
+  // Coach Feedback & In-Portal QR Check-In
   const [coachFeedback, setCoachFeedback] = useState('');
   const [isPortalCheckingIn, setIsPortalCheckingIn] = useState(false);
   const [portalCheckInSuccess, setPortalCheckInSuccess] = useState(null);
+  const [showQRScannerModal, setShowQRScannerModal] = useState(false);
+  const [stampCardModalData, setStampCardModalData] = useState(null);
 
   // BKYD Wrapped 2026, Streaks & Gym Announcements
   const [showWrappedModal, setShowWrappedModal] = useState(false);
@@ -885,47 +890,237 @@ export default function ClientDashboard() {
     setIsSettingPinMode(false);
   };
 
-  const handlePortalSelfCheckIn = async (session) => {
+  const getMalaysiaTodayStr = () => {
+    try {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kuala_Lumpur',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(new Date());
+    } catch {
+      const nowLocal = new Date();
+      return `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+    }
+  };
+
+  // Build today's eligible check-in options for THIS member:
+  // 1. Any session today already scheduled for THIS member (e.g. 1-on-1 PT or pre-booked Group) -> Confirm Attended (no extra deduction)
+  // 2. Any Group class today -> Assign to class (-1 credit if not unlimited) + Confirm Attended
+  // (Never shows another client's 1-on-1 PT session!)
+  const getTodayCheckInOptions = () => {
+    const todayStr = getMalaysiaTodayStr();
+    const seen = new Set();
+    const options = [];
+
+    // 1. Scheduled bookings for THIS client today (PT or pre-booked Group)
+    (upcomingBookings || []).forEach((b) => {
+      if (!b || b.date !== todayStr || b.status === 'Cancelled') return;
+      const matchedSession = (liveSessions || []).find((s) => s.id === b.id) || b;
+      const sid = matchedSession.id || b.id;
+      if (!sid || seen.has(sid)) return;
+      seen.add(sid);
+      const isPt =
+        matchedSession.type === '1-on-1' ||
+        (matchedSession.title || '').toLowerCase().includes('1 on 1') ||
+        (matchedSession.title || '').toLowerCase().includes('1-on-1') ||
+        (matchedSession.title || '').toLowerCase().includes('pt');
+      options.push({
+        session: matchedSession,
+        isScheduledByMe: true,
+        alreadyAttended: b.status === 'Attended',
+        isPt
+      });
+    });
+
+    // 2. Today's open Group classes (exclude Blocked & other clients' 1-on-1 PT sessions)
+    (liveSessions || []).forEach((s) => {
+      if (!s || s.date !== todayStr || s.type === 'Blocked' || seen.has(s.id)) return;
+      const titleLower = (s.title || '').toLowerCase();
+      const isPt =
+        s.type === '1-on-1' ||
+        titleLower.includes('1 on 1') ||
+        titleLower.includes('1-on-1') ||
+        titleLower.includes('personal training') ||
+        titleLower.includes('pt session');
+      if (isPt && !s.isBookedByMe) return;
+      seen.add(s.id);
+      const myBooking = (upcomingBookings || []).find((b) => b.id === s.id);
+      options.push({
+        session: s,
+        isScheduledByMe: Boolean(s.isBookedByMe || myBooking),
+        alreadyAttended: myBooking?.status === 'Attended',
+        isPt
+      });
+    });
+
+    return options;
+  };
+
+  const handleQRVerifiedCheckIn = async (option) => {
+    const session = option?.session;
     if (!session || isPortalCheckingIn) return;
     setIsPortalCheckingIn(true);
     try {
-      const isUnlimited = !!clientData.unlimited || (clientData.packageName && clientData.packageName.toLowerCase().includes('unlimited'));
-      let remaining = clientData.remainingSessions;
+      const isUnlimited =
+        !!clientData.unlimited ||
+        (clientData.packageName && clientData.packageName.toLowerCase().includes('unlimited'));
+      const daysLeft = calculateRemainingDays(clientData?.expiry);
+      const currentRemaining =
+        clientData.remaining_package !== undefined && clientData.remaining_package !== null
+          ? Number(clientData.remaining_package)
+          : Number(clientData.remainingSessions || 0);
+      const currentUsed = Number(clientData.usedSessions || clientData.used_sessions || 0);
+      const totalPackage = Number(clientData.totalSessions || clientData.initial_package || (currentRemaining + currentUsed) || 10);
 
-      const existing = upcomingBookings.find(b => b.id === session.id);
-      if (existing) {
-        await supabase.from('bookings').update({ status: 'Attended' }).eq('session_id', session.id).eq('client_id', clientData.id);
+      let finalRemaining = currentRemaining;
+      let finalUsed = currentUsed;
+      let checkInMode = 'confirmed_scheduled';
+
+      const existingBooking = (upcomingBookings || []).find((b) => b.id === session.id);
+
+      if (option.isScheduledByMe || existingBooking) {
+        // RULE 1: Already scheduled on Coach's side (e.g. 1-on-1 PT or pre-booked Group)
+        // -> Just confirm as Attended (NO extra session deduction!)
+        checkInMode = 'confirmed_scheduled';
+        const { error: updErr } = await supabase
+          .from('bookings')
+          .update({ status: 'Attended' })
+          .eq('session_id', session.id)
+          .eq('client_id', clientData.id);
+        if (updErr) throw updErr;
+
+        setUpcomingBookings((prev) =>
+          (prev || []).map((b) => (b.id === session.id ? { ...b, status: 'Attended' } : b))
+        );
       } else {
-        await supabase.from('bookings').insert([{
-          session_id: session.id,
-          client_id: clientData.id,
-          session_date: session.date,
-          time_slot: session.time,
-          status: 'Attended'
-        }]);
+        // RULE 2: Group Class Walk-In Scan
+        // -> First verify membership validity & credits, then assign to class (-1 session) and confirm Attended
+        if (daysLeft !== null && daysLeft < 0) {
+          setShowQRScannerModal(false);
+          alert('Your membership has expired. Please renew your package to check in.');
+          setIsTopUpOpen(true);
+          return;
+        }
+        if (!isUnlimited && currentRemaining <= 0) {
+          setShowQRScannerModal(false);
+          alert('You have 0 session credits remaining. Please top up your package to check in.');
+          setIsTopUpOpen(true);
+          return;
+        }
 
-        if (!isUnlimited && remaining > 0) {
-          const newRemaining = Math.max(0, remaining - 1);
-          const newUsed = (clientData.usedSessions || 0) + 1;
-          await supabase.from('clients').update({
-            remaining_package: newRemaining,
-            used_sessions: newUsed
-          }).eq('id', clientData.id);
+        checkInMode = 'group_assigned';
+        const { data: insertedBooking, error: insErr } = await supabase
+          .from('bookings')
+          .insert([
+            {
+              trainer_id: clientData.trainer_id || session.trainer_id || DEFAULT_TRAINER_ID,
+              session_id: session.id,
+              client_id: clientData.id,
+              session_date: session.date,
+              time_slot: session.time,
+              status: 'Attended'
+            }
+          ])
+          .select('id')
+          .maybeSingle();
+        if (insErr) throw insErr;
 
-          setClientData(prev => ({
+        if (!isUnlimited) {
+          finalRemaining = Math.max(0, currentRemaining - 1);
+          finalUsed = currentUsed + 1;
+
+          let notesToSave = clientData.notes || '';
+          if (dualPackages && dualPackages.group) {
+            const dp = JSON.parse(JSON.stringify(dualPackages));
+            dp.group.remaining = Math.max(0, (dp.group.remaining || 0) - 1);
+            dp.group.used = (dp.group.used || 0) + 1;
+            finalRemaining = (dp.pt?.remaining || 0) + (dp.group?.remaining || 0);
+            if (notesToSave.includes('---DUAL_PACKAGES---')) {
+              const parts = notesToSave.split('---DUAL_PACKAGES---');
+              const before = parts[0];
+              const after = parts[1].includes('---') ? '---' + parts[1].split('---').slice(1).join('---') : '';
+              notesToSave = `${before}---DUAL_PACKAGES---\n${JSON.stringify(dp)}\n\n${after}`;
+            } else {
+              notesToSave += `\n\n---DUAL_PACKAGES---\n${JSON.stringify(dp)}`;
+            }
+            setDualPackages(dp);
+          }
+
+          await supabase
+            .from('clients')
+            .update({
+              remaining_package: finalRemaining,
+              used_sessions: finalUsed,
+              notes: notesToSave
+            })
+            .eq('id', clientData.id);
+
+          setClientData((prev) => ({
             ...prev,
-            remainingSessions: newRemaining,
-            usedSessions: newUsed
+            remainingSessions: finalRemaining,
+            remaining_package: finalRemaining,
+            usedSessions: finalUsed,
+            used_sessions: finalUsed,
+            notes: notesToSave
           }));
         }
+
+        // Update local bookings & sessions immediately
+        setUpcomingBookings((prev) => [
+          {
+            id: session.id,
+            booking_id: insertedBooking?.id || `qr-${Date.now()}`,
+            title: session.title || 'Group Class',
+            date: session.date,
+            time: session.time,
+            coach: session.coach || 'Coach',
+            location: session.location || trainerCompanyName,
+            type: session.type || 'Group Class',
+            capacity: session.capacity || 10,
+            status: 'Attended',
+            isBookedByMe: true
+          },
+          ...(prev || [])
+        ]);
+        setLiveSessions((prev) =>
+          (prev || []).map((s) =>
+            s.id === session.id
+              ? { ...s, isBookedByMe: true, attendees: [...(s.attendees || []), { client_id: clientData.id }] }
+              : s
+          )
+        );
       }
 
-      setPortalCheckInSuccess({
-        title: session.title,
-        time: session.time
+      // Ping Coach's lock screen via Web Push
+      firePushAlert({
+        trainerId: clientData.trainer_id || session.trainer_id || DEFAULT_TRAINER_ID,
+        title: 'Member Checked In (QR) 🥊',
+        body: `${clientData.name} scanned into ${session.title} (${session.time})${!isUnlimited ? ` • ${finalRemaining} left` : ' • Unlimited'}`,
+        url: '/dashboard',
+        tag: `trackpoint-qr-checkin-${session.id}-${clientData.id}`
       });
+
+      const stampPayload = {
+        title: session.title,
+        time: session.time,
+        memberName: clientData.name,
+        gymName: trainerCompanyName,
+        mode: checkInMode,
+        isUnlimited,
+        remaining: finalRemaining,
+        total: totalPackage,
+        used: finalUsed,
+        expiry: clientData.expiry || null,
+        daysLeft
+      };
+
+      setShowQRScannerModal(false);
+      setPortalCheckInSuccess(stampPayload);
+      setStampCardModalData(stampPayload);
     } catch (err) {
-      alert("Error checking in: " + err.message);
+      alert('Error checking in: ' + err.message);
+      setShowQRScannerModal(false);
     } finally {
       setIsPortalCheckingIn(false);
     }
@@ -1964,7 +2159,7 @@ Client Special Requests: ${customPrompt || 'None'}
           <>
             {/* 0. GYM NOTICEBOARD ANNOUNCEMENTS */}
             {gymAnnouncements.length > 0 && (
-              <div className="mb-4 space-y-2">
+              <div className="mb-4 space-y-2 shrink-0">
                 {gymAnnouncements.map((ann) => (
                   <div
                     key={ann.id}
@@ -1986,43 +2181,43 @@ Client Special Requests: ${customPrompt || 'None'}
               </div>
             )}
 
-            {/* 0B. BKYD WRAPPED 2026 + STREAKS & MILESTONES BANNER */}
+            {/* 0B. BKYD WRAPPED 2026 + STREAKS & MILESTONES BANNER (shrink-0 prevents iOS flex-squishing!) */}
             {wrappedStats && (
               <div
                 onClick={() => setShowWrappedModal(true)}
-                className="mb-4 bg-gradient-to-r from-[#072E36] via-[#0B4550] to-[#0E5968] text-white p-4 sm:p-5 rounded-3xl shadow-lg border border-[#E6FF2B]/40 cursor-pointer hover:scale-[1.01] active:scale-[0.99] transition-all relative overflow-hidden group"
+                className="shrink-0 mb-4 bg-gradient-to-r from-[#072E36] via-[#0B4550] to-[#0E5968] text-white p-4 sm:p-5 rounded-3xl shadow-lg border border-[#E6FF2B]/40 cursor-pointer hover:scale-[1.01] active:scale-[0.99] transition-all relative overflow-hidden group"
               >
                 <div className="pointer-events-none absolute -right-10 -top-10 w-36 h-36 rounded-full bg-[#E6FF2B]/20 blur-2xl" />
                 <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-12 h-12 rounded-2xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center font-black text-2xl shadow-md shrink-0 group-hover:rotate-6 transition-transform">
+                  <div className="flex items-start sm:items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center font-black text-xl sm:text-2xl shadow-md shrink-0 group-hover:rotate-6 transition-transform">
                       🥊
                     </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap mb-0.5">
-                        <span className="text-[10px] font-black uppercase tracking-widest bg-[#E6FF2B] text-[#0B4550] px-2 py-0.5 rounded-full">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                        <span className="text-[10px] font-black uppercase tracking-widest bg-[#E6FF2B] text-[#0B4550] px-2.5 py-0.5 rounded-full leading-normal">
                           BKYD WRAPPED {wrappedStats.year}
                         </span>
                         {streakInfo?.currentStreak > 0 && (
-                          <span className="text-[10px] font-black uppercase tracking-wider bg-white/15 text-[#E6FF2B] px-2 py-0.5 rounded-full">
+                          <span className="text-[10px] font-black uppercase tracking-wider bg-white/15 text-[#E6FF2B] px-2.5 py-0.5 rounded-full leading-normal">
                             🔥 {streakInfo.currentStreak}-Week Streak
                           </span>
                         )}
                         {streakInfo?.unlockedMilestone > 0 && (
-                          <span className="text-[10px] font-black uppercase tracking-wider bg-white/15 text-white px-2 py-0.5 rounded-full">
-                            🏆 {streakInfo.unlockedMilestone}+ Sessions Club
+                          <span className="text-[10px] font-black uppercase tracking-wider bg-white/15 text-white px-2.5 py-0.5 rounded-full leading-normal">
+                            🏆 {streakInfo.unlockedMilestone}+ Sessions
                           </span>
                         )}
                       </div>
-                      <h3 className="text-sm sm:text-base font-black text-white leading-tight">
+                      <h3 className="text-sm sm:text-base font-black text-white leading-snug">
                         Your {wrappedStats.year} Year on the Mats is Ready!
                       </h3>
-                      <p className="text-xs text-white/75 font-medium truncate">
-                        Tap to view your sessions, fighter persona & IG Story card ✨
+                      <p className="text-xs text-white/75 font-medium leading-snug mt-0.5">
+                        Tap to view your stats, fighter persona &amp; IG Story card ✨
                       </p>
                     </div>
                   </div>
-                  <span className="px-4 py-2 rounded-2xl bg-[#E6FF2B] text-[#0B4550] font-black text-xs uppercase tracking-wider shadow-md shrink-0 text-center">
+                  <span className="w-full sm:w-auto px-4 py-2.5 rounded-2xl bg-[#E6FF2B] text-[#0B4550] font-black text-xs uppercase tracking-wider shadow-md shrink-0 text-center">
                     View Wrapped →
                   </span>
                 </div>
@@ -2031,7 +2226,7 @@ Client Special Requests: ${customPrompt || 'None'}
 
             {/* 1. PWA INSTALL BANNER */}
             {!dismissPwa && (
-              <div className="mb-4 bg-gradient-to-r from-[#0B4550] to-[#125866] text-white p-3.5 sm:p-4 rounded-3xl flex items-center justify-between shadow-md border border-[#E6FF2B]/30 animate-in slide-in-from-top duration-300">
+              <div className="shrink-0 mb-4 bg-gradient-to-r from-[#0B4550] to-[#125866] text-white p-3.5 sm:p-4 rounded-3xl flex items-center justify-between shadow-md border border-[#E6FF2B]/30 animate-in slide-in-from-top duration-300">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-2xl bg-[#E6FF2B] text-[#0B4550] flex items-center justify-center text-lg font-black shrink-0">
                     🥊
@@ -2061,41 +2256,88 @@ Client Special Requests: ${customPrompt || 'None'}
               </div>
             )}
 
-            {/* 2. IN-PORTAL GYM CHECK-IN CARD (IF TODAY HAS A CLASS) */}
+            {/* 2. STUDIO QR CODE CHECK-IN CARD (Prevents accidental check-ins!) */}
             {(() => {
-              const nowLocal = new Date();
-                    const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
-              const todayClass = liveSessions.find(s => s.date === todayStr && s.type !== 'Blocked');
-              if (!todayClass) return null;
+              const todayOptions = getTodayCheckInOptions();
+              if (todayOptions.length === 0) return null;
+
+              const myScheduled = todayOptions.find((o) => o.isScheduledByMe);
+              const attendedToday = todayOptions.find((o) => o.alreadyAttended);
+              const remainingUnattended = todayOptions.filter((o) => !o.alreadyAttended);
+              const headlineText = myScheduled
+                ? `${myScheduled.session.title} • ${myScheduled.session.time}`
+                : todayOptions.length === 1
+                  ? `${todayOptions[0].session.title} • ${todayOptions[0].session.time}`
+                  : `${todayOptions.length} Classes Available Today`;
+              const subText = myScheduled
+                ? myScheduled.alreadyAttended
+                  ? 'Attendance recorded! Tap to view your stamp card.'
+                  : 'Scheduled for you • Scan gym QR to confirm attendance'
+                : 'Arrived at the gym? Scan the studio QR stand to check in';
+
               return (
-                <div className="mb-4 bg-gradient-to-r from-[#E6FF2B] to-[#c7e512] text-[#0B4550] p-4 rounded-3xl flex items-center justify-between shadow-md border border-[#0B4550]/20 animate-in slide-in-from-top duration-300">
+                <div className="shrink-0 mb-4 bg-gradient-to-r from-[#E6FF2B] to-[#c7e512] text-[#0B4550] p-4 rounded-3xl flex items-center justify-between gap-3 shadow-md border border-[#0B4550]/20 animate-in slide-in-from-top duration-300">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-2xl bg-[#0B4550] text-[#E6FF2B] flex items-center justify-center text-lg font-black shrink-0">
-                      📍
+                    <div className="w-10 h-10 rounded-2xl bg-[#0B4550] text-[#E6FF2B] flex items-center justify-center shrink-0 shadow-xs">
+                      <QrCode size={20} />
                     </div>
                     <div className="min-w-0">
-                      <span className="text-[9px] font-black uppercase tracking-wider bg-[#0B4550] text-white px-2 py-0.5 rounded-md">
-                        Gym Check-In Available
+                      <span className="inline-block text-[9px] font-black uppercase tracking-wider bg-[#0B4550] text-white px-2 py-0.5 rounded-md">
+                        {attendedToday && remainingUnattended.length === 0 ? 'Session Checked In' : 'Gym QR Check-In'}
                       </span>
-                      <h4 className="text-sm font-black text-[#0B4550] truncate mt-0.5">{todayClass.title} • {todayClass.time}</h4>
-                      <p className="text-[11px] text-[#0B4550]/80 font-semibold">Arrived at BKYD? Tap to record attendance</p>
+                      <h4 className="text-sm font-black text-[#0B4550] truncate mt-0.5">{headlineText}</h4>
+                      <p className="text-[11px] text-[#0B4550]/80 font-semibold leading-snug">{subText}</p>
                     </div>
                   </div>
 
-                  {portalCheckInSuccess ? (
-                    <div className="px-3 py-2 bg-[#0B4550] text-[#E6FF2B] rounded-2xl text-xs font-black flex items-center gap-1.5 shrink-0">
-                      <CheckCircle2 size={16} />
-                      <span>Checked In ✓</span>
+                  {portalCheckInSuccess || (attendedToday && remainingUnattended.length === 0) ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (portalCheckInSuccess) {
+                            setStampCardModalData(portalCheckInSuccess);
+                          } else if (attendedToday) {
+                            setStampCardModalData({
+                              title: attendedToday.session.title,
+                              time: attendedToday.session.time,
+                              memberName: clientData.name,
+                              gymName: trainerCompanyName,
+                              mode: 'confirmed_scheduled',
+                              isUnlimited: !!clientData.unlimited,
+                              remaining: clientData.remainingSessions,
+                              total: clientData.totalSessions,
+                              used: clientData.usedSessions,
+                              expiry: clientData.expiry || null,
+                              daysLeft: calculateRemainingDays(clientData?.expiry)
+                            });
+                          }
+                        }}
+                        className="px-3 py-2 bg-[#0B4550] text-[#E6FF2B] rounded-2xl text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-sm"
+                      >
+                        <CheckCircle2 size={15} />
+                        <span>Stamped ✓</span>
+                      </button>
+                      {remainingUnattended.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowQRScannerModal(true)}
+                          title="Scan QR for another class today"
+                          className="p-2 bg-white/80 hover:bg-white text-[#0B4550] rounded-xl shadow-xs cursor-pointer"
+                        >
+                          <QrCode size={16} />
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <button
                       type="button"
                       disabled={isPortalCheckingIn}
-                      onClick={() => handlePortalSelfCheckIn(todayClass)}
-                      className="px-4 py-2.5 bg-[#0B4550] hover:bg-[#125866] text-[#E6FF2B] rounded-2xl text-xs font-black shadow-md hover:scale-105 active:scale-95 transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
+                      onClick={() => setShowQRScannerModal(true)}
+                      className="px-3.5 py-2.5 bg-[#0B4550] hover:bg-[#125866] text-[#E6FF2B] rounded-2xl text-xs font-black shadow-md hover:scale-105 active:scale-95 transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
                     >
-                      <Flame size={14} />
-                      <span>Check In</span>
+                      <QrCode size={15} />
+                      <span>Scan QR</span>
                     </button>
                   )}
                 </div>
@@ -2109,7 +2351,7 @@ Client Special Requests: ${customPrompt || 'None'}
               );
               if (!isLow) return null;
               return (
-                <div className="mb-4 bg-amber-50 border border-amber-200 rounded-3xl p-4 flex items-center justify-between gap-3 text-amber-900 shadow-xs">
+                <div className="shrink-0 mb-4 bg-amber-50 border border-amber-200 rounded-3xl p-4 flex items-center justify-between gap-3 text-amber-900 shadow-xs">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center text-lg font-black shrink-0">
                       ⚠️
@@ -4725,6 +4967,24 @@ Client Special Requests: ${customPrompt || 'None'}
           onClose={() => setShowWrappedModal(false)}
           stats={wrappedStats}
           mode="member"
+        />
+
+        {/* STUDIO QR CODE SCANNER MODAL */}
+        <QRCheckInScannerModal
+          isOpen={showQRScannerModal}
+          onClose={() => setShowQRScannerModal(false)}
+          gymName={trainerCompanyName}
+          todayOptions={getTodayCheckInOptions()}
+          isUnlimited={!!clientData.unlimited}
+          isSubmitting={isPortalCheckingIn}
+          onVerifiedAutoCheckIn={handleQRVerifiedCheckIn}
+          onSelectClassAfterScan={handleQRVerifiedCheckIn}
+        />
+
+        {/* ANIMATED STAMP CARD CHECK-IN CONFIRMATION MODAL */}
+        <CheckInStampModal
+          checkInData={stampCardModalData}
+          onClose={() => setStampCardModalData(null)}
         />
 
         {/* PWA INSTALL GUIDE MODAL */}
