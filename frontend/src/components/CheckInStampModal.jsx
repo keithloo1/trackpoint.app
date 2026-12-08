@@ -1,89 +1,90 @@
 import React from 'react';
-import { CheckCircle2, Calendar, Flame, Sparkles, X, Award } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Calendar, Flame, X, Award } from 'lucide-react';
 
 const formatNiceExpiry = (expiryStr) => {
   if (!expiryStr) return null;
   const parts = String(expiryStr).split('-');
-  if (parts.length !== 3) return expiryStr;
+  if (parts.length !== 3) return String(expiryStr);
   const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-  if (Number.isNaN(d.getTime())) return expiryStr;
+  if (Number.isNaN(d.getTime())) return String(expiryStr);
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 };
 
 export default function CheckInStampModal({
-  checkInData, // { title, time, memberName, gymName, mode: 'confirmed_scheduled' | 'group_assigned', isUnlimited, remaining, total, used, expiry, daysLeft }
+  checkInData,
   onClose
 }) {
   if (!checkInData) return null;
 
-  const {
-    title,
-    time,
-    memberName = 'Fighter',
-    gymName = 'The Backyard Muay Thai',
-    mode = 'confirmed_scheduled',
-    isUnlimited = false,
-    remaining = 0,
-    total = 10,
-    used = 1,
-    expiry = null,
-    daysLeft = null
-  } = checkInData;
+  const title = String(checkInData.title || 'Training Session');
+  const time = String(checkInData.time || '');
+  const memberName = String(checkInData.memberName || 'Fighter');
+  const gymName = String(checkInData.gymName || 'The Backyard Muay Thai');
+  const mode = checkInData.mode || 'confirmed_scheduled';
+  const isUnlimited = Boolean(checkInData.isUnlimited);
+  const remaining = Number.isFinite(Number(checkInData.remaining)) ? Math.max(0, Number(checkInData.remaining)) : 0;
+  const used = Number.isFinite(Number(checkInData.used)) ? Math.max(0, Number(checkInData.used)) : 1;
+  const total = Number.isFinite(Number(checkInData.total)) ? Number(checkInData.total) : (used + remaining || 10);
+  const expiry = checkInData.expiry || null;
+  const daysLeft = checkInData.daysLeft !== undefined && checkInData.daysLeft !== null && Number.isFinite(Number(checkInData.daysLeft))
+    ? Number(checkInData.daysLeft)
+    : null;
 
-  const firstName = memberName.split(' ')[0] || 'Fighter';
+  const firstName = memberName.trim().split(/\s+/)[0] || 'Fighter';
+  const gymBadgeWord = gymName.trim().split(/\s+/)[0] || 'BKYD';
   const prettyExpiry = formatNiceExpiry(expiry);
 
-  // Build visual stamp card grid (8 or 10 slots so it always looks clean & tactile on phones)
-  const totalSlots = isUnlimited
-    ? 8
-    : Math.max(1, Math.min(12, Number(total) || Math.max(1, Number(used) + Number(remaining))));
+  // Build visual stamp card grid (safe finite integer between 1 and 12)
+  const rawSlots = isUnlimited ? 8 : (total > 0 ? total : Math.max(1, used + remaining));
+  const totalSlots = Math.max(1, Math.min(12, Math.round(rawSlots) || 10));
   const stampedCount = isUnlimited
-    ? Math.max(1, ((Math.max(1, Number(used)) - 1) % totalSlots) + 1)
-    : Math.min(totalSlots, Math.max(1, totalSlots - Math.max(0, Number(remaining))));
+    ? Math.max(1, ((Math.max(1, Math.round(used)) - 1) % totalSlots) + 1)
+    : Math.min(totalSlots, Math.max(1, totalSlots - Math.max(0, Math.round(remaining))));
   const newestStampIndex = stampedCount - 1;
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-[130] bg-[#062329]/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+      className="fixed inset-0 z-[9999] bg-[#062329]/88 flex items-center justify-center p-4 animate-in fade-in duration-200 overflow-y-auto"
       onClick={onClose}
     >
       <style>{`
         @keyframes stampCardEnter {
-          0% { transform: scale(0.88) translateY(20px); opacity: 0; }
+          0% { transform: scale(0.9) translateY(16px); opacity: 0; }
           100% { transform: scale(1) translateY(0); opacity: 1; }
         }
         @keyframes stampSlam {
-          0% { transform: scale(2.8) rotate(-22deg); opacity: 0; }
+          0% { transform: scale(2.6) rotate(-20deg); opacity: 0; }
           60% { transform: scale(0.92) rotate(-6deg); opacity: 1; }
-          80% { transform: scale(1.06) rotate(-9deg); opacity: 1; }
+          80% { transform: scale(1.05) rotate(-9deg); opacity: 1; }
           100% { transform: scale(1) rotate(-8deg); opacity: 1; }
         }
         @keyframes slotPop {
-          0% { transform: scale(2.2) rotate(-18deg); opacity: 0; }
-          65% { transform: scale(0.9) rotate(4deg); opacity: 1; }
+          0% { transform: scale(2.1) rotate(-16deg); opacity: 0; }
+          65% { transform: scale(0.92) rotate(4deg); opacity: 1; }
           100% { transform: scale(1) rotate(0deg); opacity: 1; }
         }
         @keyframes confettiFloat {
           0% { transform: translateY(0) scale(0.5); opacity: 0; }
           25% { opacity: 1; }
-          100% { transform: translateY(-48px) scale(1.1); opacity: 0; }
+          100% { transform: translateY(-44px) scale(1.1); opacity: 0; }
         }
         .stamp-card-enter {
-          animation: stampCardEnter 0.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+          animation: stampCardEnter 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
         }
         .rubber-stamp-slam {
-          animation: stampSlam 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
+          animation: stampSlam 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
         }
         .slot-stamp-pop {
-          animation: slotPop 0.5s cubic-bezier(0.22, 1, 0.36, 1) 0.32s both;
+          animation: slotPop 0.5s cubic-bezier(0.22, 1, 0.36, 1) 0.3s both;
         }
         .confetti-dot {
-          animation: confettiFloat 1.4s ease-out 0.25s both;
+          animation: confettiFloat 1.4s ease-out 0.24s both;
         }
       `}</style>
 
       <div
-        className="stamp-card-enter w-full max-w-sm bg-white rounded-[2.5rem] shadow-2xl overflow-hidden relative border border-white/20"
+        className="stamp-card-enter w-full max-w-sm bg-white rounded-[2.5rem] shadow-2xl overflow-hidden relative border border-white/20 my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Close button */}
@@ -118,7 +119,7 @@ export default function CheckInStampModal({
             Session Checked In!
           </h2>
           <p className="text-xs font-bold text-[#E6FF2B] mt-1">
-            {title} • {time}
+            {title}{time ? ` • ${time}` : ''}
           </p>
           <p className="text-[11px] text-white/75 font-semibold mt-1">
             {mode === 'group_assigned'
@@ -145,7 +146,7 @@ export default function CheckInStampModal({
                 {isUnlimited ? 'VIP Training Stamp Card' : 'Session Stamp Card'}
               </span>
               <span className="text-[10px] font-black text-[#0B4550] bg-[#E6FF2B] px-2 py-0.5 rounded-full">
-                {gymName.split(' ')[0]} PASS
+                {gymBadgeWord} PASS
               </span>
             </div>
 
@@ -208,7 +209,7 @@ export default function CheckInStampModal({
                     Remaining Balance
                   </p>
                   <p className="text-xl font-black text-[#0B4550] mt-0.5">
-                    {remaining} Session{Number(remaining) === 1 ? '' : 's'} Left
+                    {remaining} Session{remaining === 1 ? '' : 's'} Left
                   </p>
                   {prettyExpiry && (
                     <p className="text-[11px] font-bold text-[#898A8D] mt-0.5 flex items-center gap-1">
@@ -236,4 +237,6 @@ export default function CheckInStampModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

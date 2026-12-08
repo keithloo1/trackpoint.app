@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import jsQR from 'jsqr';
 import { X, QrCode, Camera, CheckCircle2, AlertCircle, RefreshCw, Clock, Sparkles, ShieldCheck } from 'lucide-react';
 
@@ -40,6 +41,12 @@ export default function QRCheckInScannerModal({
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
+    }
+    if (videoRef.current) {
+      try {
+        videoRef.current.pause();
+        videoRef.current.srcObject = null;
+      } catch {}
     }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => {
@@ -184,9 +191,9 @@ export default function QRCheckInScannerModal({
   const unattendedOptions = (todayOptions || []).filter((o) => !o.alreadyAttended);
   const alreadyAttendedOptions = (todayOptions || []).filter((o) => o.alreadyAttended);
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-[120] bg-[#062329]/90 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+      className="fixed inset-0 z-[9990] bg-[#062329]/92 flex items-center justify-center p-4 animate-in fade-in duration-200"
       onClick={onClose}
     >
       <style>{`
@@ -367,4 +374,6 @@ export default function QRCheckInScannerModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }
