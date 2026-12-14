@@ -7,8 +7,81 @@ import { extractCoachFromSession } from '../lib/wrappedStats';
 
 const DEFAULT_GROUP_HOURLY = 50; // RM 50 / hour
 const DEFAULT_PT_HOURLY = 100; // RM 100 / hour
-const DEFAULT_DAILY_THRESHOLD = 5; // After 5 students in a day
+const DEFAULT_CLASS_THRESHOLD = 5; // After 5 students per class
 const DEFAULT_EXTRA_HEAD_BONUS = 10; // +RM 10 per extra head
+
+const formatMinutesToTime = (totalMins) => {
+  const normalized = ((totalMins % 1440) + 1440) % 1440;
+  const h24 = Math.floor(normalized / 60);
+  const m = normalized % 60;
+  const ampm = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${String(m).padStart(2, '0')} ${ampm}`;
+};
+
+// Decompose a coach's group sessions on a single day into 1-hour class slots so
+// e.g. 6pm (2 pax) + 7pm (4 pax) + 6-8pm (8 pax) produces:
+//   - 6:00 PM–7:00 PM: 10 pax (2 + 8)
+//   - 7:00 PM–8:00 PM: 12 pax (4 + 8)
+// Deduplicates by client_id within the same class slot if anyone was accidentally booked twice.
+const buildPerClassSlots = (groupSessions = []) => {
+  const slotMap = new Map();
+
+  groupSessions.forEach((s) => {
+    const activeAttendees = (s.attendees || []).filter((a) => a && a.status !== 'Cancelled');
+    const hrs = parseDurationHours(s.duration);
+    const durationMin = Math.max(15, Math.round(hrs * 60));
+    const startMin = parseTimeToMinutes(s.time);
+
+    const addToSlot = (key, start, end, label) => {
+      if (!slotMap.has(key)) {
+        slotMap.set(key, {
+          key,
+          start,
+          end,
+          label,
+          clientIds: new Set(),
+          anonymousCount: 0
+        });
+      }
+      const slot = slotMap.get(key);
+      activeAttendees.forEach((a) => {
+        if (a.client_id) slot.clientIds.add(a.client_id);
+        else slot.anonymousCount += 1;
+      });
+    };
+
+    if (startMin === null) {
+      addToSlot(`unparsed-${s.id || s.title}`, 9999, 9999, s.title || 'Group Class');
+      return;
+    }
+
+    const endMin = startMin + durationMin;
+    if (durationMin > 60) {
+      // Split multi-hour combined classes (e.g. 6-8pm = 120 min) into their underlying 1-hour class slots
+      let cursor = startMin;
+      while (cursor < endMin) {
+        const nextEnd = Math.min(cursor + 60, endMin);
+        const key = `${cursor}-${nextEnd}`;
+        addToSlot(key, cursor, nextEnd, `${formatMinutesToTime(cursor)}–${formatMinutesToTime(nextEnd)}`);
+        cursor = nextEnd;
+      }
+    } else {
+      const key = `${startMin}-${endMin}`;
+      addToSlot(key, startMin, endMin, `${formatMinutesToTime(startMin)}–${formatMinutesToTime(endMin)}`);
+    }
+  });
+
+  return Array.from(slotMap.values())
+    .sort((a, b) => a.start - b.start || a.end - b.end)
+    .map((slot) => ({
+      key: slot.key,
+      start: slot.start,
+      end: slot.end,
+      label: slot.label,
+      attendees: slot.clientIds.size + slot.anonymousCount
+    }));
+};
 
 const parseDurationHours = (durationStr) => {
   if (!durationStr) return 1;
@@ -166,7 +239,7 @@ export default function CoachPayoutsPanel({
       [clean]: coachRates[clean] || {
         groupHourly: DEFAULT_GROUP_HOURLY,
         ptHourly: DEFAULT_PT_HOURLY,
-        bonusThreshold: DEFAULT_DAILY_THRESHOLD,
+        bonusThreshold: DEFAULT_CLASS_THRESHOLD,
         perStudent: DEFAULT_EXTRA_HEAD_BONUS
       }
     };
@@ -211,7 +284,7 @@ export default function CoachPayoutsPanel({
       const bonusThreshold =
         saved.bonusThreshold !== undefined && saved.bonusThreshold !== ''
           ? Number(saved.bonusThreshold)
-          : DEFAULT_DAILY_THRESHOLD;
+          : DEFAULT_CLASS_THRESHOLD;
       const perStudent =
         saved.perStudent !== undefined && saved.perStudent !== ''
           ? Number(saved.perStudent)
@@ -247,6 +320,7 @@ export default function CoachPayoutsPanel({
           groupHours: 0,
           rawGroupHours: 0,
           groupIntervals: [],
+          groupRawSessions: [],
           unparsedGroupHours: 0,
           groupAttendees: 0,
           ptSessions: 0,
@@ -273,6 +347,7 @@ export default function CoachPayoutsPanel({
         dayEntry.groupClasses += 1;
         dayEntry.rawGroupHours = Number((dayEntry.rawGroupHours + hrs).toFixed(2));
         dayEntry.groupAttendees += activeAttendees;
+        dayEntry.groupRawSessions.push(s);
 
         const startMin = parseTimeToMinutes(s.time);
         if (startMin !== null) {
@@ -294,15 +369,24 @@ export default function CoachPayoutsPanel({
     });
 
     return Object.values(statsMap).map((c) => {
-      // Calculate merged group hours (union of overlapping time slots like 6pm + 7pm + 6-8pm = 2h)
-      // and headcount bonus PER DAY (day of class):
+      // Calculate merged group hours (union of overlapping slots like 6pm + 7pm + 6-8pm = 2h)
+      // AND per-class headcount bonus (splitting 6-8pm into 6-7pm & 7-8pm so e.g. 2+8=10 -> +50, 4+8=12 -> +70)
       const dailyBreakdown = Object.values(c.daysMap)
         .sort((a, b) => a.date.localeCompare(b.date))
         .map((day) => {
           const mergedGroupHours = Number(
             (computeMergedIntervalHours(day.groupIntervals) + (day.unparsedGroupHours || 0)).toFixed(2)
           );
-          const extraHeads = day.groupClasses > 0 ? Math.max(0, day.groupAttendees - c.rate.bonusThreshold) : 0;
+          const classSlots = buildPerClassSlots(day.groupRawSessions).map((slot) => {
+            const extraHeads = Math.max(0, slot.attendees - c.rate.bonusThreshold);
+            const bonusPay = extraHeads * c.rate.perStudent;
+            return {
+              ...slot,
+              extraHeads,
+              bonusPay
+            };
+          });
+          const extraHeads = classSlots.reduce((sum, slot) => sum + slot.extraHeads, 0);
           const groupPay = mergedGroupHours * c.rate.groupHourly;
           const bonusPay = extraHeads * c.rate.perStudent;
           const ptPay = day.ptHours * c.rate.ptHourly;
@@ -310,6 +394,8 @@ export default function CoachPayoutsPanel({
             ...day,
             groupHours: mergedGroupHours,
             hadOverlapMerged: day.rawGroupHours > mergedGroupHours,
+            classSlots,
+            actualClassCount: classSlots.length,
             extraHeads,
             groupPay,
             bonusPay,
@@ -321,6 +407,7 @@ export default function CoachPayoutsPanel({
       const totalGroupHours = Number(
         dailyBreakdown.reduce((sum, d) => sum + d.groupHours, 0).toFixed(2)
       );
+      const totalGroupClassSlots = dailyBreakdown.reduce((sum, d) => sum + d.actualClassCount, 0);
       const totalExtraHeads = dailyBreakdown.reduce((sum, d) => sum + d.extraHeads, 0);
       const groupPay = totalGroupHours * c.rate.groupHourly;
       const extraHeadPay = totalExtraHeads * c.rate.perStudent;
@@ -328,6 +415,7 @@ export default function CoachPayoutsPanel({
 
       return {
         ...c,
+        groupClasses: totalGroupClassSlots,
         groupHours: totalGroupHours,
         dailyBreakdown,
         extraHeads: totalExtraHeads,
@@ -350,7 +438,7 @@ export default function CoachPayoutsPanel({
       [coachName]: {
         groupHourly: prev.groupHourly ?? DEFAULT_GROUP_HOURLY,
         ptHourly: prev.ptHourly ?? DEFAULT_PT_HOURLY,
-        bonusThreshold: prev.bonusThreshold ?? DEFAULT_DAILY_THRESHOLD,
+        bonusThreshold: prev.bonusThreshold ?? DEFAULT_CLASS_THRESHOLD,
         perStudent: prev.perStudent ?? DEFAULT_EXTRA_HEAD_BONUS,
         [field]: num
       }
@@ -367,18 +455,23 @@ export default function CoachPayoutsPanel({
   };
 
   const handleCopySummary = (c) => {
-    const dayLines = c.dailyBreakdown.map(
-      (d) =>
-        `  • ${formatShortDay(d.date)}: ${d.groupHours}h Group (${d.groupAttendees} pax${
-          d.extraHeads > 0 ? `, +${d.extraHeads} bonus` : ''
-        })${d.ptHours > 0 ? ` + ${d.ptHours}h PT` : ''} = RM ${d.dayTotal.toFixed(2)}`
-    );
+    const dayLines = c.dailyBreakdown.map((d) => {
+      const slotStr = (d.classSlots || [])
+        .map(
+          (sl) =>
+            `${sl.label}: ${sl.attendees} pax${sl.extraHeads > 0 ? ` (+RM${sl.bonusPay})` : ''}`
+        )
+        .join(' | ');
+      return `  • ${formatShortDay(d.date)}: ${d.groupHours}h Group${
+        slotStr ? ` [${slotStr}]` : ''
+      }${d.ptHours > 0 ? ` + ${d.ptHours}h PT` : ''} = RM ${d.dayTotal.toFixed(2)}`;
+    });
 
     const text = [
       `🥊 BKYD Weekly Coach Payout (${periodLabel})`,
       `Coach: ${c.name}`,
       `• Base Group (${c.groupHours} hrs × RM ${c.rate.groupHourly}/hr): RM ${c.groupPay.toFixed(2)}`,
-      `• Daily Headcount Bonus (>${c.rate.bonusThreshold}/day × RM ${c.rate.perStudent}): +${c.extraHeads} heads (+RM ${c.extraHeadPay.toFixed(2)})`,
+      `• Class Headcount Bonus (>${c.rate.bonusThreshold}/class × RM ${c.rate.perStudent}): +${c.extraHeads} heads (+RM ${c.extraHeadPay.toFixed(2)})`,
       `• Base PT (${c.ptHours} hrs × RM ${c.rate.ptHourly}/hr): RM ${c.ptPay.toFixed(2)}`,
       ...(dayLines.length > 0 ? ['', 'Day-by-Day:', ...dayLines] : []),
       '',
@@ -417,7 +510,7 @@ export default function CoachPayoutsPanel({
           <p className="text-xs text-[#898A8D] font-medium mt-0.5">
             Default rates: <span className="text-[#0B4550] font-black">RM {DEFAULT_GROUP_HOURLY}/hr Group</span> •{' '}
             <span className="text-[#0B4550] font-black">RM {DEFAULT_PT_HOURLY}/hr PT</span> •{' '}
-            <span className="text-emerald-700 font-black">+RM {DEFAULT_EXTRA_HEAD_BONUS}/head after {DEFAULT_DAILY_THRESHOLD} students/day</span>
+            <span className="text-emerald-700 font-black">+RM {DEFAULT_EXTRA_HEAD_BONUS}/head after {DEFAULT_CLASS_THRESHOLD} students/class</span>
           </p>
         </div>
 
@@ -612,7 +705,7 @@ export default function CoachPayoutsPanel({
                     <div className="min-w-0">
                       <h4 className="font-black text-base text-[#0B4550] truncate">{c.name}</h4>
                       <p className="text-[10px] font-bold text-[#898A8D]">
-                        RM {c.rate.groupHourly}/hr Grp • RM {c.rate.ptHourly}/hr PT • +RM {c.rate.perStudent}/head &gt;{c.rate.bonusThreshold}/day
+                        RM {c.rate.groupHourly}/hr Grp • RM {c.rate.ptHourly}/hr PT • +RM {c.rate.perStudent}/head &gt;{c.rate.bonusThreshold}/class
                       </p>
                     </div>
 
@@ -642,7 +735,7 @@ export default function CoachPayoutsPanel({
                     <div className="bg-white rounded-xl p-2 border border-gray-100">
                       <p className="text-base font-black text-emerald-600">+{c.extraHeads}</p>
                       <p className="text-[9px] font-bold text-[#898A8D] uppercase">
-                        Bonus (&gt;{c.rate.bonusThreshold}/d)
+                        Bonus (&gt;{c.rate.bonusThreshold}/cls)
                       </p>
                     </div>
                     <div className="bg-white rounded-xl p-2 border border-gray-100">
@@ -660,7 +753,7 @@ export default function CoachPayoutsPanel({
                       <span>RM {c.groupPay.toFixed(0)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-[#898A8D]">Daily Bonus ({c.extraHeads} × RM{c.rate.perStudent})</span>
+                      <span className="text-[#898A8D]">Class Bonus ({c.extraHeads} × RM{c.rate.perStudent})</span>
                       <span className="text-emerald-700">+RM {c.extraHeadPay.toFixed(0)}</span>
                     </div>
                     <div className="flex justify-between">
@@ -693,7 +786,7 @@ export default function CoachPayoutsPanel({
                         />
                       </div>
                       <div>
-                        <label className="text-[9px] font-black text-[#898A8D] uppercase block mb-0.5">Daily Cap (Heads)</label>
+                        <label className="text-[9px] font-black text-[#898A8D] uppercase block mb-0.5">Class Cap (Heads)</label>
                         <input
                           type="number"
                           min="0"
@@ -738,16 +831,23 @@ export default function CoachPayoutsPanel({
                             <span>{formatShortDay(day.date)}</span>
                             <span>RM {day.dayTotal.toFixed(0)}</span>
                           </div>
-                          <div className="text-[#898A8D] font-semibold mt-0.5 flex flex-wrap gap-x-2">
+                          <div className="text-[#898A8D] font-semibold mt-0.5 space-y-0.5">
                             {day.groupHours > 0 && (
-                              <span>
-                                Group: {day.groupHours}h{day.hadOverlapMerged ? ' (merged)' : ''} • {day.groupAttendees} pax
-                                {day.extraHeads > 0 && (
-                                  <strong className="text-emerald-700"> (+{day.extraHeads} = +RM{day.bonusPay})</strong>
-                                )}
-                              </span>
+                              <div>
+                                Group: {day.groupHours}h{day.hadOverlapMerged ? ' (merged)' : ''} (RM{day.groupPay})
+                              </div>
                             )}
-                            {day.ptHours > 0 && <span>PT: {day.ptHours}h (RM{day.ptPay})</span>}
+                            {(day.classSlots || []).map((slot) => (
+                              <div key={slot.key} className="pl-2 text-[10px] text-[#0B4550]/80 flex items-center justify-between gap-2">
+                                <span>• {slot.label}: {slot.attendees} pax</span>
+                                {slot.extraHeads > 0 ? (
+                                  <strong className="text-emerald-700">+{slot.extraHeads} = +RM{slot.bonusPay}</strong>
+                                ) : (
+                                  <span className="text-gray-400">RM0</span>
+                                )}
+                              </div>
+                            ))}
+                            {day.ptHours > 0 && <div>PT: {day.ptHours}h (RM{day.ptPay})</div>}
                           </div>
                         </div>
                       ))}
