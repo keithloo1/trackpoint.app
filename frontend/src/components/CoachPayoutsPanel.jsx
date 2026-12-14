@@ -29,7 +29,7 @@ const buildPerClassSlots = (groupSessions = []) => {
 
   groupSessions.forEach((s) => {
     const activeAttendees = (s.attendees || []).filter((a) => a && a.status !== 'Cancelled');
-    const hrs = parseDurationHours(s.duration);
+    const hrs = getEffectiveSessionHours(s);
     const durationMin = Math.max(15, Math.round(hrs * 60));
     const startMin = parseTimeToMinutes(s.time);
 
@@ -93,6 +93,43 @@ const parseDurationHours = (durationStr) => {
   }
   if (val >= 15 && val <= 360) return Number((val / 60).toFixed(2));
   return 1;
+};
+
+// Detect explicit time ranges in class titles like "(6-8pm)", "6pm-8pm", "6:30-8:30pm"
+// so a "6-8pm" class accidentally saved with duration "60 min" still counts as 2 hours (6-7pm + 7-8pm)
+const parseTitleRangeHours = (title = '') => {
+  if (!title) return 0;
+  const m = String(title).match(
+    /(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?\s*[-–to]+\s*(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)/i
+  );
+  if (!m) return 0;
+  let startH = parseInt(m[1], 10);
+  const startM = parseInt(m[2] || '0', 10);
+  const endAmPm = m[6].toUpperCase();
+  const startAmPm = (m[3] || endAmPm).toUpperCase();
+  let endH = parseInt(m[4], 10);
+  const endM = parseInt(m[5] || '0', 10);
+
+  if (startAmPm === 'PM' && startH < 12) startH += 12;
+  if (startAmPm === 'AM' && startH === 12) startH = 0;
+  if (endAmPm === 'PM' && endH < 12) endH += 12;
+  if (endAmPm === 'AM' && endH === 12) endH = 0;
+
+  let diffMins = (endH * 60 + endM) - (startH * 60 + startM);
+  if (diffMins <= 0 && !m[3] && startH > endH) {
+    // e.g. "11-1pm" -> start was AM, end was PM
+    diffMins = (endH * 60 + endM) - ((startH - 12) * 60 + startM);
+  }
+  if (diffMins >= 30 && diffMins <= 360) {
+    return Number((diffMins / 60).toFixed(2));
+  }
+  return 0;
+};
+
+const getEffectiveSessionHours = (session) => {
+  const fromDuration = parseDurationHours(session?.duration);
+  const fromTitle = parseTitleRangeHours(session?.title);
+  return Math.max(fromDuration, fromTitle);
 };
 
 const parseTimeToMinutes = (timeStr) => {
@@ -330,7 +367,7 @@ export default function CoachPayoutsPanel({
       }
       const dayEntry = entry.daysMap[dateStr];
       const activeAttendees = (s.attendees || []).filter((a) => a.status !== 'Cancelled').length;
-      const hrs = parseDurationHours(s.duration);
+      const hrs = getEffectiveSessionHours(s);
       const isPt =
         s.type === '1-on-1' ||
         (s.title || '').toLowerCase().includes('1 on 1') ||
